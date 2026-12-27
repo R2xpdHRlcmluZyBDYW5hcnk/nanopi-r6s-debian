@@ -1,0 +1,104 @@
+#!/bin/bash
+set -euo pipefail
+umask 022
+repo=$(cd "$(dirname "$0")/.." && pwd -P)
+w=$(realpath -e "$1")
+[[ $w == /var/tmp/r6s-build.???????? && -d $w/root && ! -L $w/root ]]
+r=$w/root
+test -s "$r/etc/debian_version"
+test ! -e "$r/etc/armbian-release"
+cd "$w"
+rootid=$(cat /proc/sys/kernel/random/uuid)
+bootid=$(cat /proc/sys/kernel/random/uuid)
+printf '%s\n' "$rootid" >root.uuid
+printf '%s\n' "$bootid" >boot.uuid
+cat >"$r/etc/fstab" <<EOF
+UUID=$rootid / ext4 defaults,noatime 0 1
+UUID=$bootid /boot ext4 defaults,noatime 0 2
+EOF
+
+# Never use the build host's hostname, resolver, machine ID, keys or entropy.
+rm -f "$r"/etc/{hostname,hosts,resolv.conf,machine-id} "$r/var/lib/dbus/machine-id"
+printf 'nanopi-r6s\n' >"$r/etc/hostname"
+cat >"$r/etc/hosts" <<'EOF'
+127.0.0.1 localhost
+127.0.1.1 nanopi-r6s
+::1 localhost ip6-localhost ip6-loopback
+ff02::1 ip6-allnodes
+ff02::2 ip6-allrouters
+EOF
+: >"$r/etc/machine-id"
+mkdir -p "$r/var/lib/dbus"
+ln -s /etc/machine-id "$r/var/lib/dbus/machine-id"
+ln -s ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
+rm -f "$r"/etc/ssh/ssh_host_* "$r/var/lib/systemd/random-seed"
+install -Dm600 "$repo/config/10-r6s.yaml" "$r/etc/netplan/10-r6s.yaml"
+install -Dm644 "$repo/config/zram-generator.conf" "$r/etc/systemd/zram-generator.conf"
+install -Dm644 "$repo/config/90-r6s-zram.conf" "$r/etc/sysctl.d/90-r6s-zram.conf"
+install -Dm644 "$repo/config/70-r6s-net.rules" "$r/etc/udev/rules.d/70-r6s-net.rules"
+install -Dm644 "$repo/config/10-root.conf" "$r/etc/ssh/sshd_config.d/10-root.conf"
+install -Dm644 "$repo/config/r6s-firstboot.service" "$r/etc/systemd/system/r6s-firstboot.service"
+install -Dm644 "$repo/config/ssh-after-setup.conf" "$r/etc/systemd/system/ssh.service.d/10-setup.conf"
+install -Dm755 "$repo/scripts/r6s-firstboot" "$r/usr/local/sbin/r6s-firstboot"
+for dir in postinst.d postrm.d; do
+    install -Dm755 "$repo/scripts/zz-r6s-boot" "$r/etc/kernel/$dir/zz-r6s-boot"
+done
+install -m644 "$repo/config/modules" "$r/etc/initramfs-tools/modules"
+printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf.d/r6s"
+sys() { systemctl --root="$r" --quiet "$@"; }
+sys mask ssh.socket sshd-keygen.service systemd-firstboot.service
+sys enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
+    serial-getty@ttyS2.service r6s-firstboot.service ssh.service
+
+# Private mounts and no network. Never run netplan apply or start target services.
+unshare --mount --propagation private --net --pid --fork bash -seu <<'NS'
+mount -t proc -o ro,nosuid,nodev,noexec proc root/proc
+mount -t sysfs -o ro,nosuid,nodev,noexec sysfs root/sys
+mount -t tmpfs -o mode=755,nosuid tmpfs root/dev
+for n in null zero random urandom tty; do
+    touch "root/dev/$n"
+    mount --bind "/dev/$n" "root/dev/$n"
+done
+ln -s /proc/self/fd root/dev/fd
+mount -t tmpfs -o mode=755,nosuid,nodev tmpfs root/run
+install -m755 root/etc/kernel/postinst.d/zz-r6s-boot root/run/r6s-build-boot
+chroot root /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+  LC_ALL=C SYSTEMD_OFFLINE=1 /bin/bash -seu <<'TARGET'
+test "$(dpkg --print-architecture)" = arm64
+test -z "$(dpkg --audit)"
+usermod -p '!' root
+passwd -S root | grep -q '^root L '
+k=$(basename "$(readlink -e /vmlinuz)")
+k=${k#vmlinuz-}
+while read -r module; do
+    case $module in ''|'#'*) continue;; esac
+    modinfo -k "$k" "$module" >/dev/null
+done </etc/initramfs-tools/modules
+update-initramfs -u -k "$k"
+lsinitramfs "/boot/initrd.img-$k" >/run/ramfs.list
+for item in dw_mmc-rockchip.ko sdhci-of-dwcmshc.ko ext4.ko 70-r6s-net.rules; do
+    grep -Fq "/$item" /run/ramfs.list
+done
+/run/r6s-build-boot
+netplan generate
+for name in wan lan1 lan2; do
+    grep -Fxq 'DHCP=yes' "/run/systemd/network/10-netplan-$name.network"
+done
+# Validate the effective SSH policy using a disposable key held only in tmpfs.
+mkdir -p /run/sshd
+ssh-keygen -q -t ed25519 -N '' -f /run/test-key
+/usr/sbin/sshd -T -h /run/test-key >/run/sshd.effective
+for setting in 'permitrootlogin yes' 'passwordauthentication yes' 'permitemptypasswords no'; do
+    grep -Fxq "$setting" /run/sshd.effective
+done
+TARGET
+NS
+
+sed "s/@ROOT_UUID@/$rootid/g" "$repo/config/boot.cmd.in" >"$r/boot/boot.cmd"
+bash -n "$r/boot/boot.cmd"
+mkimage -C none -A arm -T script -n 'NanoPi R6S Debian 13' \
+    -d "$r/boot/boot.cmd" "$r/boot/boot.scr" >/dev/null
+systemd-analyze --root="$r" verify --man=no r6s-firstboot.service ssh.service \
+    serial-getty@ttyS2.service systemd-networkd.service
+python3 "$repo/tests/check.py" "$w"
+unshare --net python3 "$repo/tests/firstboot.py" "$r"

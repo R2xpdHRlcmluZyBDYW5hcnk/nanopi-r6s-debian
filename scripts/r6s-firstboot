@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+umask 077
+export LC_ALL=C
+state=/var/lib/r6s
+if [ -f "$state/password-set" ]; then exit 0; fi
+test -t 0 && test -t 1 || exit 1
+printf '\nNanoPi R6S | Debian first boot\nSet the root password to enable SSH. Input is hidden.\n'
+while :; do
+    if passwd root && passwd -S root | grep -q '^root P '; then
+        break
+    fi
+    passwd -l root >/dev/null
+    printf 'Password was not set. Try again.\n'
+    sleep 1
+done
+ssh-keygen -A
+install -d -m 0700 "$state"
+sync -f /etc
+: >"$state/password-set"
+sync -f "$state"
+printf '\nPassword set. Log in as root. Use "ip -br address" to see DHCP leases.\n'
+ip -br address || true

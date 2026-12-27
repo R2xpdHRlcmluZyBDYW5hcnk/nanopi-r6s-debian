@@ -1,0 +1,19 @@
+# RK3588S regulators, SD and eMMC
+gpio-rockchip
+spi-rockchip
+rk808-regulator
+fixed
+gpio-regulator
+pwm-rockchip
+pwm-regulator
+i2c-rk3x
+io-domain
+nvmem-rockchip-otp
+phy-rockchip-naneng-combphy
+phy-rockchip-snps-pcie3
+dw_mmc
+dw_mmc-pltfm
+dw_mmc-rockchip
+sdhci-of-dwcmshc
+crc32c_generic
+ext4

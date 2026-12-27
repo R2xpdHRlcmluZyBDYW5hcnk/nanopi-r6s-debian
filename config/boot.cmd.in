@@ -1,0 +1,9 @@
+# U-Boot script fallback. Load all files from the current card or eMMC.
+if load mmc ${devnum}:1 ${kernel_addr_r} /Image; then
+    if load mmc ${devnum}:1 ${fdt_addr_r} /r6s.dtb; then
+        if load mmc ${devnum}:1 ${ramdisk_addr_r} /initrd; then
+            setenv bootargs "root=UUID=@ROOT_UUID@ rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M"
+            booti ${kernel_addr_r} ${ramdisk_addr_r}:${filesize} ${fdt_addr_r}
+        fi
+    fi
+fi

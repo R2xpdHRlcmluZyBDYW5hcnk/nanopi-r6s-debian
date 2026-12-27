@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Build invariants. Run on the staging directory, before ext4 is populated."""
+import itertools
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import zlib
+import yaml
+
+
+def check(value, label):
+    if not value:
+        raise SystemExit("FAIL: " + label)
+    print("PASS:", label)
+
+
+def get(*cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+
+w = Path(sys.argv[1]).resolve()
+r = w / "root"
+b = r / "boot"
+ports = {"wan": "0003:31:00.0", "lan1": "0004:41:00.0", "lan2": "fe1c0000.ethernet"}
+rules = (r / "etc/udev/rules.d/70-r6s-net.rules").read_text()
+pairs = re.findall(r'KERNELS=="([^"]+)", NAME:="([^"]+)"', rules)
+check(len(pairs) == 3 and {name: path for path, name in pairs} == ports, "physical port mapping")
+net = yaml.safe_load((r / "etc/netplan/10-r6s.yaml").read_text())["network"]
+check(net["renderer"] == "networkd" and set(net["ethernets"]) == ports.keys(), "Netplan ownership")
+for index, name in enumerate(ports, 1):
+    cfg = net["ethernets"][name]
+    check(all(cfg[k] is True for k in ("dhcp4", "dhcp6", "accept-ra", "optional"))
+          and not set(cfg).intersection({"addresses", "macaddress", "gateway4", "gateway6", "routes"})
+          and all(cfg[f"dhcp{x}-overrides"]["route-metric"] == index * 100 for x in (4, 6)),
+          name + " DHCP, no fixed address or cloned MAC")
+
+check((r / "etc/machine-id").stat().st_size == 0 and not (r / "var/lib/systemd/random-seed").exists(),
+      "fresh machine identity")
+# Debian ships an empty /root/.ssh and an authorized_keys(5) manual page.
+auth = [p for p in r.rglob("authorized_keys*") if p != r/"usr/share/man/man5/authorized_keys.5.gz"]
+check(not list((r / "etc/ssh").glob("ssh_host_*")) and not auth
+      and all(p.is_dir() and not p.is_symlink() and not list(p.iterdir()) for p in r.rglob(".ssh")),
+      "no preinstalled SSH keys")
+shadow = (r / "etc/shadow").read_text().splitlines()
+check([s.split(":")[1] for s in shadow if s.startswith("root:")] == ["!"]
+      and not (r / "var/lib/r6s/password-set").exists(), "root locked, setup pending")
+unit = r / "etc/systemd/system"
+for name in ["r6s-firstboot.service", "ssh.service", "systemd-networkd.service",
+             "systemd-resolved.service", "serial-getty@ttyS2.service"]:
+    check(get("systemctl", "--root", r, "is-enabled", name) == "enabled", name + " enabled")
+check(all(os.readlink(unit / name) == "/dev/null" for name in ("ssh.socket", "sshd-keygen.service")),
+      "no socket activation or early key generation")
+drop = (unit / "ssh.service.d/10-setup.conf").read_text().splitlines()
+check({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service",
+       "ConditionPathExists=/var/lib/r6s/password-set"} <= set(drop), "SSH starts after setup only")
+
+# Restrict the image to minbase, explicitly requested tools and their Debian
+# dependencies. dpkg --audit runs in configure.sh before this inventory check.
+records = {}
+for stanza in (r / "var/lib/dpkg/status").read_text().strip().split("\n\n"):
+    fields = dict(re.findall(r"^([\w-]+): (.*)$", stanza, re.M))
+    if fields.get("Status") == "install ok installed":
+        records[fields["Package"]] = fields
+pkgs = set(records)
+tools = set("""linux-image-arm64 initramfs-tools busybox firmware-realtek systemd-sysv
+systemd-resolved systemd-timesyncd systemd-zram-generator udev netplan.io iproute2
+iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
+util-linux procps fake-hwclock""".split())
+wanted = tools | {name for name, fields in records.items()
+                  if fields.get("Priority") == "required" or fields.get("Essential") == "yes"}
+check(wanted <= pkgs, "Debian kernel and requested tools")
+
+
+def package_names(line):
+    return set(re.findall(r"(?:^|[,|])\s*([a-z0-9+.-]+)", line))
+
+
+providers = {name: {name} for name in pkgs}
+for name, fields in records.items():
+    for alias in package_names(fields.get("Provides", "")):
+        providers.setdefault(alias, set()).add(name)
+pending = wanted.copy()
+while pending:
+    fields = records[pending.pop()]
+    for kind in ("Pre-Depends", "Depends"):
+        names = package_names(fields.get(kind, ""))
+        more = set().union(*(providers.get(n, set()) for n in names)) - wanted
+        pending.update(more)
+        wanted.update(more)
+if pkgs != wanted:
+    raise SystemExit(f"Unexpected installed packages: {sorted(pkgs - wanted)}")
+print("PASS: only Debian base system, requested tools and dependencies")
+
+root_id = (w / "root.uuid").read_text().strip()
+boot_id = (w / "boot.uuid").read_text().strip()
+fstab = [line.split()[:3] for line in (r / "etc/fstab").read_text().splitlines()]
+check(root_id != boot_id and fstab == [[f"UUID={root_id}", "/", "ext4"], [f"UUID={boot_id}", "/boot", "ext4"]],
+      "independent UUIDs and exact mount assignments")
+zram = (r / "etc/systemd/zram-generator.conf").read_text().splitlines()
+check("systemd-zram-generator" in pkgs and zram == [
+      "[zram0]", "zram-size = ram / 2", "zram-resident-limit = ram / 2",
+      "compression-algorithm = lz4", "swap-priority = 5"
+      ] and not (pkgs & {"zram-tools", "dphys-swapfile", "swapspace", "ubuntu-zram-config"})
+      and not any((r / f).exists() for f in ("swapfile", "swap.img", "var/swap"))
+      and not list(unit.rglob("*.swap"))
+      and (r / "etc/sysctl.d/90-r6s-zram.conf").read_text().strip() == "vm.page-cluster = 0",
+      "only LZ4 zram swap, size and resident limit 50% RAM, priority 5, no read-ahead")
+entry = dict(l.strip().split(maxsplit=1) for l in (b / "extlinux/extlinux.conf").read_text().splitlines())
+cmd = (b / "boot.cmd").read_bytes()
+scr = (b / "boot.scr").read_bytes()
+check(scr[72:] == cmd and zlib.crc32(scr[64:]) == int.from_bytes(scr[24:28], "big")
+      and zlib.crc32(scr[:4]+bytes(4)+scr[8:64]) == int.from_bytes(scr[4:8], "big")
+      and entry["append"].encode() in cmd and "root=UUID="+root_id in entry["append"].split(),
+      "U-Boot script CRCs and same kernel arguments in both boot paths")
+k = entry["linux"].removeprefix("/vmlinuz-")
+check(any((r / "usr/lib/modules" / k / "kernel/drivers/block/zram").glob("zram.ko*")),
+      "zram module for selected kernel")
+kernel = (b / ("config-" + k)).read_text().splitlines()
+check("CONFIG_ZRAM_BACKEND_LZ4=y" in kernel and "# CONFIG_ZSWAP_DEFAULT_ON is not set" in kernel,
+      "kernel supports LZ4 zram and leaves zswap off")
+check(entry["default"] == entry["label"] == "debian" and entry["initrd"] == "/initrd.img-"+k
+      and entry["fdt"] == "/r6s.dtb" and (b/"Image").resolve() == b/("vmlinuz-"+k)
+      and (b/"initrd").resolve() == b/("initrd.img-"+k)
+      and (b/"r6s.dtb").read_bytes() == (r/("usr/lib/linux-image-"+k)/"rockchip/rk3588s-nanopi-r6s.dtb").read_bytes(),
+      "matching kernel, initramfs and board DTB")
+dt = b / "r6s.dtb"
+check(get("fdtget", dt, "/", "compatible").split()[0] == "friendlyarm,nanopi-r6s"
+      and (r / "usr/lib/firmware/rtl_nic/rtl8125b-2.fw").is_file(), "board and firmware")
+for node in ("mmc@fe2c0000", "mmc@fe2e0000", "ethernet@fe1c0000", "pcie@fe180000", "pcie@fe190000"):
+    check(get("fdtget", dt, "/"+node, "status") == "okay", node)
+for node, port in (("/pcie@fe180000", "wan"), ("/pcie@fe190000", "lan1")):
+    domain = int(get("fdtget", "-t", "x", dt, node, "linux,pci-domain"), 16)
+    bus = int(get("fdtget", "-t", "x", dt, node, "bus-range").split()[0], 16)
+    check(f"{domain:04x}:{bus+1:02x}:00.0" == ports[port], port+" downstream PCI address")
+
+env = dict(line.split("=", 1) for line in get("strings", w / "loader.bin").splitlines()
+           if re.match(r"^(kernel_addr_r|fdt_addr_r|ramdisk_addr_r)=", line))
+regions = []
+for filename, addr in (("Image", "kernel_addr_r"), ("initrd", "ramdisk_addr_r"), ("r6s.dtb", "fdt_addr_r")):
+    start = int(env[addr], 0)
+    length = (b / filename).stat().st_size
+    if filename == "Image":
+        with (b / filename).open("rb") as source:
+            length = max(length, int.from_bytes(source.read(24)[16:24], "little"))
+    if filename == "r6s.dtb":
+        length += 65536
+    regions.append((start, start+length))
+check(all(0 < z-a < 64*1024**2 for a,z in regions)
+      and all(z <= c or d <= a for (a,z),(c,d) in itertools.combinations(regions, 2)),
+      "all U-Boot load ranges disjoint and within the pinned loader limits")

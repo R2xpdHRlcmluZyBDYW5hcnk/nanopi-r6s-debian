@@ -1,0 +1,25 @@
+# Only source files belong here.
+out/
+build/
+*.img
+*.img.*
+*.iso
+*.raw
+*.bin
+*.deb
+*.dtb
+*.tar*
+*.xz
+*.zst
+*.sha256
+*.log
+*.pem
+*.key
+*.pub
+*.env
+.env*
+*authorized_keys*
+ssh_host_*
+**/.ssh/
+__pycache__/
+*.pyc
