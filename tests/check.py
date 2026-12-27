@@ -48,7 +48,7 @@ check([s.split(":")[1] for s in shadow if s.startswith("root:")] == ["!"]
       and not (r / "var/lib/r6s/password-set").exists(), "root locked, setup pending")
 unit = r / "etc/systemd/system"
 for name in ["r6s-firstboot.service", "ssh.service", "systemd-networkd.service",
-             "systemd-resolved.service", "serial-getty@ttyS2.service"]:
+             "systemd-resolved.service", "serial-getty@ttyS2.service", "cpupower-performance.service"]:
     check(get("systemctl", "--root", r, "is-enabled", name) == "enabled", name + " enabled")
 check(all(os.readlink(unit / name) == "/dev/null" for name in ("ssh.socket", "sshd-keygen.service")),
       "no socket activation or early key generation")
@@ -64,13 +64,19 @@ for stanza in (r / "var/lib/dpkg/status").read_text().strip().split("\n\n"):
     if fields.get("Status") == "install ok installed":
         records[fields["Package"]] = fields
 pkgs = set(records)
-tools = set("""linux-image-arm64 initramfs-tools busybox firmware-realtek systemd-sysv
+tools = set("""linux-image-arm64 linux-cpupower initramfs-tools busybox firmware-realtek systemd-sysv
 systemd-resolved systemd-timesyncd systemd-zram-generator udev netplan.io iproute2
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
 wanted = tools | {name for name, fields in records.items()
                   if fields.get("Priority") == "required" or fields.get("Essential") == "yes"}
 check(wanted <= pkgs, "Debian kernel and requested tools")
+cpupower = r / "usr/bin/cpupower"
+check(cpupower.is_file() and os.access(cpupower, os.X_OK), "cpupower executable")
+governor = "cpupower-performance.service"
+check((unit / "multi-user.target.wants" / governor).is_symlink()
+      and "ExecStart=/usr/bin/cpupower frequency-set -g performance" in
+      (unit / governor).read_text().splitlines(), "performance governor at boot")
 
 
 def package_names(line):

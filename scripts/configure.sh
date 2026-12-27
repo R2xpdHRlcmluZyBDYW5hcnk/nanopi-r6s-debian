@@ -38,6 +38,7 @@ install -Dm644 "$repo/config/90-r6s-zram.conf" "$r/etc/sysctl.d/90-r6s-zram.conf
 install -Dm644 "$repo/config/70-r6s-net.rules" "$r/etc/udev/rules.d/70-r6s-net.rules"
 install -Dm644 "$repo/config/10-root.conf" "$r/etc/ssh/sshd_config.d/10-root.conf"
 install -Dm644 "$repo/config/r6s-firstboot.service" "$r/etc/systemd/system/r6s-firstboot.service"
+install -Dm644 "$repo/config/cpupower-performance.service" "$r/etc/systemd/system/cpupower-performance.service"
 install -Dm644 "$repo/config/ssh-after-setup.conf" "$r/etc/systemd/system/ssh.service.d/10-setup.conf"
 install -Dm755 "$repo/scripts/r6s-firstboot" "$r/usr/local/sbin/r6s-firstboot"
 for dir in postinst.d postrm.d; do
@@ -48,7 +49,7 @@ printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf
 sys() { systemctl --root="$r" --quiet "$@"; }
 sys mask ssh.socket sshd-keygen.service systemd-firstboot.service
 sys enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
-    serial-getty@ttyS2.service r6s-firstboot.service ssh.service
+    serial-getty@ttyS2.service r6s-firstboot.service ssh.service cpupower-performance.service
 
 # Private mounts and no network. Never run netplan apply or start target services.
 unshare --mount --propagation private --net --pid --fork bash -seu <<'NS'
@@ -99,6 +100,6 @@ bash -n "$r/boot/boot.cmd"
 mkimage -C none -A arm -T script -n 'NanoPi R6S Debian 13' \
     -d "$r/boot/boot.cmd" "$r/boot/boot.scr" >/dev/null
 systemd-analyze --root="$r" verify --man=no r6s-firstboot.service ssh.service \
-    serial-getty@ttyS2.service systemd-networkd.service
+    serial-getty@ttyS2.service systemd-networkd.service cpupower-performance.service
 python3 "$repo/tests/check.py" "$w"
 unshare --net python3 "$repo/tests/firstboot.py" "$r"

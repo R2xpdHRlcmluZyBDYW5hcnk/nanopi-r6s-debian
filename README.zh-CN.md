@@ -102,6 +102,18 @@ ip -6 address show scope global
 resolvectl status
 ```
 
+## CPU 调频
+
+镜像预装 `linux-cpupower`，默认启用 [cpupower-performance.service](config/cpupower-performance.service)。每次开机时，服务执行一次 `cpupower frequency-set -g performance`。执行成功后，服务状态显示为 `active (exited)`。
+
+```bash
+systemctl status cpupower-performance.service
+cpupower frequency-info
+grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
+```
+
+如果希望下次开机时沿用内核默认的调频策略，运行 `systemctl disable cpupower-performance.service`。这条命令不会改变当前的调频策略。
+
 ## zram
 
 [systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) 在开机时创建 `/dev/zram0`。[逻辑容量和内存占用上限](config/zram-generator.conf) 沿用 [Armbian 的默认比例](https://github.com/armbian/build/blob/main/packages/bsp/common/usr/lib/armbian/armbian-zram-config)，均为系统可见内存的一半。8 GB 版本通常显示约 3.9 GiB 的 swap。内存按需分配，不使用磁盘 swap 或写回设备。

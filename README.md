@@ -102,6 +102,18 @@ ip -6 address show scope global
 resolvectl status
 ```
 
+## CPU frequency
+
+The image includes `linux-cpupower` and enables [cpupower-performance.service](config/cpupower-performance.service). At boot, the service runs `cpupower frequency-set -g performance` once. A successful run shows up as `active (exited)`.
+
+```bash
+systemctl status cpupower-performance.service
+cpupower frequency-info
+grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
+```
+
+To leave the governor selection to the kernel on subsequent boots, run `systemctl disable cpupower-performance.service`. This leaves the current setting in place until reboot.
+
 ## zram
 
 [systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) creates `/dev/zram0` at boot. Its [size and memory limit](config/zram-generator.conf) are each half of usable RAM, following [Armbian's defaults](https://github.com/armbian/build/blob/main/packages/bsp/common/usr/lib/armbian/armbian-zram-config). An 8 GB board typically shows about 3.9 GiB of swap. Memory is allocated on demand. There is no disk swap or writeback device.
