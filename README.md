@@ -92,14 +92,14 @@ findmnt -no SOURCE /boot
 
 参照 [Armbian 的 zram 脚本](https://github.com/armbian/build/blob/main/packages/bsp/common/usr/lib/armbian/armbian-zram-config)，用 Debian 的 [systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) 在每次启动时生成一个 `/dev/zram0`。详见 [设备配置](config/zram-generator.conf) 和 [交换页预读设置](config/90-r6s-zram.conf)。
 
-- 逻辑容量和压缩数据占用内存的上限均为 `ram / 2`，按 `/proc/meminfo` 的 `MemTotal` 计算，单位为 MiB，向下取整。8 GB 板子上通常显示约 3.9 GiB。内存按需使用。镜像文件的大小不影响此值。
+- 逻辑容量和压缩数据占用内存的上限均为 `ram / 2`。[生成器 1.2.1](https://github.com/systemd/zram-generator/blob/v1.2.1/src/config.rs) 先将 `/proc/meminfo` 的 `MemTotal` 换算为整数 MiB，再除以二，因此结果可以包含 0.5 MiB。8 GB 板子上通常显示约 3.9 GiB。内存按需使用。镜像文件的大小不影响此值。
 - 使用 LZ4 压缩，swap 优先级为 5，`vm.page-cluster = 0`。Debian 13 的目标内核支持 LZ4，未启用 Armbian 脚本优先选择的 LZO 系列 zram 后端。保留 Debian 的默认 `vm.swappiness`。
 - 不创建 swap 文件、磁盘交换分区或 zram 写回设备。日志和 `/tmp` 沿用 Debian 设置。
 
 启动后可对比计算值和实际值。`mm_stat` 第四列为内存上限，单位为字节。见 [Linux zram 文档](https://docs.kernel.org/admin-guide/blockdev/zram.html)。
 
 ```bash
-awk '/^MemTotal:/ {print int($2/2048), "MiB"}' /proc/meminfo
+awk '/^MemTotal:/ {print int($2/1024)/2, "MiB"}' /proc/meminfo
 awk '{print $1/1048576, "MiB"}' /sys/block/zram0/disksize
 awk '{print $4/1048576, "MiB"}' /sys/block/zram0/mm_stat
 zramctl
@@ -121,7 +121,7 @@ sysctl vm.page-cluster
 
 ## 7. 验证和边界
 
-可先在仓库根目录执行 `python3 tests/properties.py`。它穷举所有支持的镜像容量，证明布局模型中的 GPT、引导文件和两分区互不重叠。对 `MemTotal` 除以 2048 的全部余数验证两个 zram 参数的取整误差小于 1 MiB。
+可先在仓库根目录执行 `python3 tests/properties.py`。它穷举所有支持的镜像容量，证明布局模型中的 GPT、引导文件和两分区互不重叠。对以 KiB 表示的 `MemTotal` 除以 2048 的全部余数验证两个 zram 参数的取整误差小于 512 KiB。
 
 同一脚本还枚举首次设密、失败、断电、重启的可达状态。前提是未改动默认服务和串口流程，密码与密钥操作能报告成功或失败，文件系统遵守同步写入保证。在这些条件下，SSH 可用时密码和主机密钥必须已就绪，每种中断状态都有完成初始化的路径。模型不涵盖存储介质损坏或硬件违反写入保证的情况。
 
@@ -142,7 +142,7 @@ chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 ```
 
-测试脚本在临时目录复制镜像，使用 ARM64 `virt`、三条模拟串口和镜像内的 Debian 内核启动两次。默认不添加网卡，SSH 密码认证只走虚拟机内部回环地址。两次启动都要能在串口和 SSH 上用 root 登录，SSH 主机密钥必须一致。每次还会检查 zram 容量、内存上限、算法、优先级和磁盘写回状态。测试不会给原镜像设置密码。
+测试脚本在临时目录复制镜像，使用 ARM64 `virt`、三条模拟串口和镜像内的 Debian 内核启动两次。默认不添加网卡，SSH 密码认证只走虚拟机内部回环地址。两次启动都要能在串口和 SSH 上用 root 登录，SSH 主机密钥必须一致。两次分配不同的虚拟机内存，验证 zram 容量和内存上限随之变化，并检查算法、优先级和磁盘写回状态。测试不会给原镜像设置密码。
 
 如需验证三口自动获取地址，可在允许用户命名空间的 Linux 上执行下面的命令。测试在独立网络命名空间内模拟三个上游，将虚拟机内的网卡分别命名为 `wan`、`lan1` 和 `lan2`，检查 DHCPv4 租约、SLAAC 地址及 IPv4 和 IPv6 默认路由优先级。此项不验证实际插口对应关系或有状态 DHCPv6 地址分配。
 

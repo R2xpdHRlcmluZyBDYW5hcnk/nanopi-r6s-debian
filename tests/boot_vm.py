@@ -63,7 +63,7 @@ def network_check(send, until):
 def boot(work, uuid, password, first, network=False):
     # The third virtual PCI UART matches the target firstboot service's ttyS2.
     cmd = ["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "max",
-           "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536", "-nodefaults",
+           "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536" if first else "1537", "-nodefaults",
            "-display", "none", "-monitor", "none", "-no-reboot",
            "-serial", "file:console.log", "-device", "virtio-rng-pci",
            "-kernel", "linux", "-initrd", "initrd",
@@ -112,7 +112,7 @@ def boot(work, uuid, password, first, network=False):
         until(b"Password:")
         send(password)
         until(b"# ")
-        send(b"size=$(awk '/^MemTotal:/ {printf \"%.0f\", int($2/2048)*1048576}' /proc/meminfo); "
+        send(b"size=$(awk '/^MemTotal:/ {printf \"%.0f\", int($2/1024)*524288}' /proc/meminfo); "
              b"test $(wc -l </proc/swaps) -eq 2 && "
              b"grep -Eq '^/dev/zram0[[:space:]].*[[:space:]]5$' /proc/swaps && "
              b"test $(cat /sys/block/zram0/disksize) = $size && "
@@ -121,9 +121,10 @@ def boot(work, uuid, password, first, network=False):
              b"grep -Fxq N /sys/module/zswap/parameters/enabled && "
              b"grep -Fq '[lz4]' /sys/block/zram0/comp_algorithm && "
              b"grep -Fxq none /sys/block/zram0/backing_dev && "
-             b"systemctl is-active --quiet dev-zram0.swap && echo ZRAM_''OK")
-        until(b"ZRAM_OK")
-        print("PASS: LZ4 zram only, size and limit 50% RAM, priority 5, no backing device")
+             b"systemctl is-active --quiet dev-zram0.swap && echo ZRAM_''OK $size")
+        until(b"ZRAM_OK ")
+        size = int(until(b"\n").strip())
+        print(f"PASS: LZ4 zram only, 50% size and limit ({size / 2**20:g} MiB), priority 5, no backing device")
         # Use the guest's own public host key and loopback. No forwarded ports.
         send(b"sed 's/^/127.0.0.1 /' /etc/ssh/ssh_host_ed25519_key.pub >/run/test-known")
         until(b"# ")
@@ -140,7 +141,7 @@ def boot(work, uuid, password, first, network=False):
         send(b"systemctl poweroff")
         require(vm.wait(timeout=90) == 0, "guest did not shut down cleanly")
         print("PASS: serial root login and authenticated SSH on guest loopback")
-        return digest
+        return digest, size
     finally:
         if vm.poll() is None:
             vm.terminate()
@@ -161,6 +162,8 @@ if __name__ == "__main__":
         target = Path(directory)
         fsid = extract(args.image.resolve(), target)
         secret = secrets.token_hex(16).encode()
-        key = boot(target, fsid, secret, True, args.network)
-        require(boot(target, fsid, secret, False) == key, "host key changed")
+        key, size = boot(target, fsid, secret, True, args.network)
+        second_key, second_size = boot(target, fsid, secret, False)
+        require(second_key == key, "host key changed")
+        require(second_size != size, "zram did not resize after guest RAM changed")
         print("PASS: second boot preserves password and SSH host key")

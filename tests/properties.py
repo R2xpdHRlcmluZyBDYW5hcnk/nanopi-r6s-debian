@@ -26,15 +26,17 @@ for size in range(3072, 65536 + 1):
             f"partition overlap at {size} MiB")
 print("PASS: layout for all 62465 supported sizes")
 
-# For MemTotal in KiB, write k = 2048*q+r. q MiB is exactly the
-# generator's integer truncation of k/2 KiB. Only the remainder matters.
+# For MemTotal in KiB, write k = 2048*q+r. The generator first truncates
+# k to whole MiB, then halves it. Subtract q MiB and exhaust both parities.
 zram = (config / "zram-generator.conf").read_text().splitlines()
 for key in ("zram-size", "zram-resident-limit"):
     require([line for line in zram if line.startswith(key)] == [key + " = ram / 2"], key)
 for remainder in range(2048):
-    require((remainder // 1024) // 2 == 0 and 0 <= remainder * 512 < 2**20,
-            "rounding loss must be less than 1 MiB")
-print("PASS: both half-RAM settings have <1 MiB rounding loss")
+    generated = (remainder // 1024) * (mib * sector // 2)
+    require(generated == (0 if remainder < 1024 else 524288)
+            and 0 <= remainder * 512 - generated < 524288,
+            "whole and half MiB results must have less than 512 KiB rounding loss")
+print("PASS: both half-RAM settings have <512 KiB rounding loss")
 
 # Model atomic passwd/key operations, an effective sync barrier and local,
 # unmodified systemd units. A power loss may discard unsynced writes.
