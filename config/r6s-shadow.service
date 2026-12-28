@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore the SELinux label on the active shadow file
+ConditionSecurity=selinux
+Before=ssh.service serial-getty@ttyS2.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/restorecon -F /etc/shadow
+
+[Install]
+WantedBy=multi-user.target

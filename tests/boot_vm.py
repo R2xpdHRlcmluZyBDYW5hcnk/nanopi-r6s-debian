@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two-boot test for a trusted local image. Never forward guest ports."""
+"""Two-boot test for a trusted local image. SSH forwarding stays inside an isolated network namespace."""
 import argparse
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import secrets
 import select
 import socket
 import subprocess as sp
+import sys
 import tempfile
 import time
 
@@ -37,15 +38,91 @@ def extract(image, work):
     return result.group(1)
 
 
+def ssh_setup(work, password):
+    """Exercise the published entry point before touching the serial login."""
+    import pexpect
+
+    known = work/"known_hosts"
+    args = ["-F", "/dev/null", "-p", "2222", "-o", "ConnectTimeout=5",
+            "-o", "PreferredAuthentications=keyboard-interactive", "-o", "NumberOfPasswordPrompts=1",
+            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null"]
+
+    def connect(*command):
+        opts = ["-T"] if command else ["-tt"]
+        return pexpect.spawn("ssh", args + opts + ["root@127.0.0.1", *command],
+                             env={**os.environ, "LC_ALL": "C"}, timeout=30)
+
+    def enter(session, value):
+        require(session.waitnoecho(timeout=5), "SSH password prompt echoed input")
+        session.sendline(value)
+
+    deadline = time.monotonic() + 120
+    while True:
+        with connect("echo EARLY_SHELL") as child:
+            if child.expect([b"Password:", pexpect.EOF]) == 0:
+                enter(child, b"changeme")
+                child.expect_exact(b"Current password:")
+                require(b"EARLY_SHELL" not in child.before, "command ran before password change")
+                break
+        require(time.monotonic() < deadline, "SSH not reachable through the DHCP lease")
+        time.sleep(1)
+
+    for interrupt in (True, False):
+        with connect() as child:
+            child.expect_exact(b"Password:")
+            enter(child, b"changeme")
+            child.expect_exact(b"Current password:")
+            enter(child, b"changeme")
+            child.expect_exact(b"New password:")
+            if interrupt:
+                continue
+            enter(child, password)
+            child.expect_exact(b"Retype new password:")
+            enter(child, password)
+            child.expect_exact(b"# ")
+            child.sendline(b"exit")
+            child.expect(pexpect.EOF)
+    with connect("true") as child:
+        child.expect_exact(b"Password:")
+        enter(child, b"changeme")
+        child.expect_exact(b"Permission denied")
+    with connect("id -u") as child:
+        child.expect_exact(b"Password:")
+        enter(child, password)
+        child.expect_exact(b"\r\n0\r\n")
+        child.expect(pexpect.EOF)
+    print("PASS: forced SSH change, interrupted retry, old password rejected and new password accepted")
+
+
+def check_dhcp_hostname(capture):
+    # QEMU captures Ethernet frames. Inspect the DHCPv4 client options, not DNS traffic.
+    data = capture.read_bytes()
+    start = 24
+    while start + 16 <= len(data):
+        length = int.from_bytes(data[start + 8:start + 12], byteorder=sys.byteorder)
+        packet = data[start + 16:start + 16 + length]
+        start += 16 + length
+        if packet[12:14] != b"\x08\x00" or packet[23:24] != b"\x11":
+            continue
+        udp = 14 + 4 * (packet[14] & 15)
+        # DHCP clients send from UDP 68 to UDP 67. The cookie follows BOOTP.
+        if packet[udp:udp+4] != b"\x00\x44\x00\x43" or packet[udp+244:udp+248] != b"\x63\x82\x53\x63":
+            continue
+        options = packet[udp+248:]
+        while options and options[0] != 255:
+            if options[0] == 0:
+                options = options[1:]
+                continue
+            end = 2 + options[1]
+            if options[0] == 12 and options[2:end] == b"nanopi-r6s":
+                return
+            options = options[end:]
+    raise RuntimeError(f"no DHCP hostname nanopi-r6s in {capture.name}")
+
+
 def network_check(send, until):
-    # QEMU does not emulate the board's PCI/GMAC topology. Supply those names
-    # only in the disposable guest, without changing its Netplan configuration.
-    send(b"for i in 0 1 2; do ip link set eth$i down; done; "
-         b"ip link set eth0 name wan; ip link set eth1 name lan1; "
-         b"ip link set eth2 name lan2; echo NAMED_''DONE")
-    until(b"NAMED_DONE")
-    send(b"netplan generate && systemctl restart systemd-networkd; "
-         b"sleep 10; echo BEGIN_''LEASE; ip -color=never -4 -br addr; "
+    send(b"echo BEGIN_''LEASE; ip -color=never -4 -br addr; "
          b"ip -color=never -4 route show default; ip -color=never -6 -o addr show scope global; "
          b"ip -color=never -6 route show default; echo END_''LEASE")
     until(b"BEGIN_LEASE")
@@ -68,7 +145,7 @@ def boot(work, uuid, password, first, network=False):
     expected = 16384 if version.endswith("-arm64-16k") else 4096
     second_ram = "1665" if expected == 16384 else "1537"
     security = " ".join(re.findall(r"\b(?:apparmor|security|selinux|enforcing|audit|audit_backlog_limit)=\S+", entry))
-    # The third virtual PCI UART matches the target firstboot service's ttyS2.
+    # Keep the board's optional ttyS2 console available for checks after SSH setup.
     cmd = ["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "max",
            "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536" if first else second_ram, "-nodefaults",
            "-display", "none", "-monitor", "none", "-no-reboot",
@@ -80,10 +157,17 @@ def boot(work, uuid, password, first, network=False):
         cmd += ["-chardev", f"{backend},id=s{i}", "-device", f"pci-serial,chardev=s{i}"]
     if network:
         require({name for _, name in socket.if_nameindex()} == {"lo"}, "use unshare -Urn for --network")
-        cmd[cmd.index("-append") + 1] += " net.ifnames=0"
-        for n in range(3):
-            cmd += ["-netdev", f"user,id=n{n},ipv4=on,net=10.77.{n}.0/24,ipv6=on,ipv6-net=fd42:{n+1}::/64",
-                    "-device", f"virtio-net-pci,netdev=n{n},romfile=,mac=52:54:00:01:01:0{n}"]
+        sp.run(["ip", "link", "set", "lo", "up"], check=True)
+        # SLIRP needs its DHCP gateway for route checks. Isolate it with the
+        # network namespace above. The guest only needs the board's NIC names.
+        cmd[cmd.index("-append") + 1] += " systemd.wants=systemd-network-generator.service"
+        for n, name in enumerate(("wan", "lan1", "lan2")):
+            mac = f"52:54:00:01:01:0{n}"
+            cmd[cmd.index("-append") + 1] += f" ifname={name}:{mac}"
+            forward = ",hostfwd=tcp:127.0.0.1:2222-:22" if n == 0 else ""
+            cmd += ["-netdev", f"user,id=n{n},ipv4=on,net=10.77.{n}.0/24,ipv6=on,ipv6-net=fd42:{n+1}::/64{forward}",
+                    "-object", f"filter-dump,id=cap{n},netdev=n{n},file={name}.pcap",
+                    "-device", f"virtio-net-pci,netdev=n{n},romfile=,mac={mac}"]
     else:
         cmd += ["-nic", "none"]
     vm = sp.Popen(cmd, cwd=work, stdin=sp.PIPE, stdout=sp.PIPE)
@@ -105,32 +189,38 @@ def boot(work, uuid, password, first, network=False):
         return head
 
     try:
-        if first:
-            until(b"New password:", 180)
-            require(b"Started" not in b"\n".join(
-                line for line in (work/"console.log").read_bytes().splitlines() if b"ssh.service" in line
-            ), "sshd started before local setup")
+        until(b"nanopi-r6s login:", 180)
+        if first and network:
+            ssh_setup(work, password)
+        send(b"root")
+        until(b"Password:")
+        if first and not network:
+            send(b"changeme")
+            until(b"Current password:")
+            send(b"changeme")
+            until(b"New password:")
             send(password)
             until(b"Retype new password:")
             send(password)
-            until(b"Password set.")
-        until(b"login:", 180)
-        send(b"root")
-        until(b"Password:")
-        send(password)
+        else:
+            send(password)
         until(b"# ")
+        send(b"test \"$(hostname)\" = nanopi-r6s && test \"$(getent shadow root | cut -d: -f3)\" -gt 0 "
+             b"&& echo ACCOUNT_''OK")
+        until(b"ACCOUNT_OK")
         send(b"echo PAGE_''SIZE $(getconf PAGESIZE)")
         until(b"PAGE_SIZE ")
         require(int(until(b"\n").strip()) == expected, "guest page size")
         print(f"PASS: guest page size {expected} bytes")
         send(b"test \"$(getenforce)\" = Enforcing && grep -qw selinux /sys/kernel/security/lsm && "
              b"! grep -qw apparmor /sys/kernel/security/lsm && "
-             b"systemctl is-active --quiet auditd && "
+             b"systemctl is-active --quiet auditd && systemctl is-active --quiet r6s-shadow.path && "
+             b"test \"$(systemctl show -p Result --value r6s-shadow.service)\" = success && "
              b"grep -qw audit_backlog_limit=8192 /proc/cmdline && auditctl -s | grep -Fxq 'lost 0' && "
              b"matchpathcon -V / /boot /etc/shadow /usr/sbin/sshd /etc/ssh/ssh_host_ed25519_key "
              b"&& echo POLICY_''OK")
         until(b"POLICY_OK")
-        print("PASS: SELinux enforcing, AppArmor inactive, auditd active with no lost records")
+        print("PASS: SELinux enforcing, shadow label verified, AppArmor inactive, no lost audit records")
         # Both Debian hook events must follow the selected /vmlinuz.
         send(b"k=$(uname -r); /etc/kernel/postinst.d/zz-r6s-boot && "
              b"/etc/kernel/postrm.d/zz-r6s-boot && "
@@ -160,9 +250,9 @@ def boot(work, uuid, password, first, network=False):
         send(b"sed 's/^/127.0.0.1 /' /etc/ssh/ssh_host_ed25519_key.pub >/run/test-known")
         until(b"# ")
         send(b"ssh -o UserKnownHostsFile=/run/test-known -o StrictHostKeyChecking=yes "
-             b"-o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=password "
+             b"-o HostKeyAlgorithms=ssh-ed25519 -o PreferredAuthentications=keyboard-interactive "
              b"root@127.0.0.1 'test $(id -u) = 0' && echo SSH_''OK")
-        until(b"password:")
+        until(b"Password:")
         send(password)
         until(b"SSH_OK")
         send(b"sha256sum /etc/ssh/ssh_host_ed25519_key.pub | cut -c1-64; echo HASH_''END")
@@ -171,6 +261,10 @@ def boot(work, uuid, password, first, network=False):
             network_check(send, until)
         send(b"systemctl poweroff")
         require(vm.wait(timeout=90) == 0, "guest did not shut down cleanly")
+        if network:
+            for name in ("wan", "lan1", "lan2"):
+                check_dhcp_hostname(work/f"{name}.pcap")
+            print("PASS: nanopi-r6s advertised over DHCPv4 on all three NICs")
         print("PASS: serial root login and authenticated SSH on guest loopback")
         return digest, size
     finally:

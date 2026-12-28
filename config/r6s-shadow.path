@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for PAM replacing the shadow file
+ConditionSecurity=selinux
+Before=ssh.service serial-getty@ttyS2.service
+
+[Path]
+PathChanged=/etc/shadow
+
+[Install]
+WantedBy=multi-user.target

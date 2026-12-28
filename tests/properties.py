@@ -41,61 +41,68 @@ for remainder in range(2048):
             "whole and half MiB results must have less than 512 KiB rounding loss")
 print("PASS: both half-RAM settings have <512 KiB rounding loss")
 
-# Model atomic passwd/key operations, an effective sync barrier and local,
-# unmodified systemd units. A power loss may discard unsynced writes.
-# Only terminal success produces the marker. Reboots can occur repeatedly.
-marker = "/var/lib/r6s/password-set"
-unit = (config / "ssh-after-setup.conf").read_text().splitlines()
-require({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service",
-         "ConditionPathExists=" + marker} <= set(unit), "SSH gate")
-require("ConditionPathExists=!" + marker in (config / "r6s-firstboot.service").read_text().splitlines(),
-        "completed setup must not run again")
-setup = (repo / "scripts/r6s-firstboot").read_text()
-steps = ["if passwd root && passwd -S root", "ssh-keygen -A", "sync -f /etc",
-         ': >"$state/password-set"', 'sync -f "$state"']
-require(all(setup.count(s) == 1 for s in steps) and
-        all(setup.index(a) < setup.index(b) for a, b in pairwise(steps)), "local setup ordering")
+# Preconditions: the image ships with an expired password and no host keys.
+# ssh-keygen -A preserves existing keys. PAM denies a session on expiry until
+# an atomic password change succeeds. The guest test checks these contracts.
+builder = (repo / "scripts/configure.sh").read_text()
+require(builder.count("chpasswd") == builder.count("passwd --expire root") == 1 and
+        builder.index("chpasswd") < builder.index("passwd --expire root"), "initial expiry ordering")
+require({"UsePAM yes", "KbdInteractiveAuthentication yes", "PasswordAuthentication no",
+         "PermitRootLogin yes", "PermitEmptyPasswords no"}
+        <= set((config/"10-root.conf").read_text().splitlines()), "PAM password authentication")
+unit = (config/"ssh-after-setup.conf").read_text().splitlines()
+require({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service"} <= set(unit),
+        "SSH requires successful key generation")
+setup = (config/"r6s-firstboot.service").read_text().splitlines()
+require([s for s in setup if s.startswith("Exec")] == ["ExecStart=/usr/bin/ssh-keygen -A"]
+        and "Type=oneshot" in setup and not any("tty" in s for s in setup),
+        "unattended boot can only generate missing keys")
+watch = (config/"r6s-shadow.path").read_text().splitlines()
+repair = (config/"r6s-shadow.service").read_text().splitlines()
+require("PathChanged=/etc/shadow" in watch and
+        "ExecStart=/usr/sbin/restorecon -F /etc/shadow" in repair and
+        all("Before=ssh.service serial-getty@ttyS2.service" in unit for unit in (watch, repair)),
+        "restore the shadow label at boot and on replacement")
 
-# State is (program counter, durable-or-visible password, keys, marker).
-initial = ("boot", False, False, False)
-goal = ("ssh", True, True, True)
+# State = (phase, number of host key pairs, password changed). All strict
+# subsets of the three key pairs are equivalent up to permutation. A reboot
+# can interrupt any phase and must never reset the changed password.
+initial = ("boot", 0, False)
+goal = ("shell", 3, True)
 
 
 def successors(state):
-    pc, password, keys, done = state
-    if pc == "boot":
-        yield ("ssh" if done else "prompt", password, keys, done)
-    elif pc == "prompt":
-        yield ("prompt", False, keys, False)  # rejected password, locked again
-        yield ("keygen", True, keys, False)
-    elif pc == "keygen":
-        yield ("sync", password, True, False)
-    elif pc == "sync":
-        yield ("mark", password, keys, False)
-    elif pc == "mark":
-        yield ("commit", password, keys, True)
-    elif pc == "commit":
-        yield ("ssh", password, keys, done)
-    # Interrupt or reboot, including keygen/flush failure before the marker.
-    yield ("boot", password, keys, done)
-    if pc in ("keygen", "sync"):
-        yield initial
-        yield ("boot", False, keys, False)
-        yield ("boot", password, False, False)
-    if pc == "commit":
-        yield ("boot", password, keys, False)
+    phase, count, changed = state
+    yield ("boot", count, changed)
+    if phase == "boot":
+        yield ("keygen", count, changed)
+    elif phase == "keygen":
+        if count < 3:
+            yield ("keygen", count+1, changed)
+        else:
+            yield ("listen", count, changed)
+    elif phase == "listen":
+        yield state  # failed authentication or expired non-interactive command
+        yield ("shell" if changed else "change", count, changed)
+    elif phase == "change":
+        yield ("listen", count, False)  # aborted or rejected password change
+        yield ("listen", count, True)   # successful change, reconnect
+    elif phase == "shell":
+        yield ("listen", count, True)
 
 
 edges = {}
 pending = {initial}
 while pending:
     state = pending.pop()
-    pc, password, keys, done = state
-    require(not done or (password and keys), "incomplete state marked ready")
-    require(pc != "ssh" or state == goal, "early SSH")
+    phase, count, changed = state
+    require(phase in ("boot", "keygen") or count == 3, "SSH without keys")
+    require(phase != "shell" or state == goal, "shell before password change")
     edges[state] = set(successors(state))
+    require(all(n >= count and (new or not changed) for _, n, new in edges[state]),
+            "boot lost keys or reset the password")
     pending |= edges[state] - edges.keys()
-require(goal in edges and edges[goal] == {("boot", True, True, True)}, "repeat boot")
+require(goal in edges, "no authenticated shell")
 can_finish = {goal}
 while True:
     more = {state for state, targets in edges.items() if targets & can_finish} - can_finish
@@ -103,4 +110,4 @@ while True:
         break
     can_finish |= more
 require(can_finish == edges.keys(), "unrecoverable setup state")
-print(f"PASS: all {len(edges)} reachable setup states are safe and have a path to completion")
+print(f"PASS: all {len(edges)} reachable login states are safe and have a path to completion")

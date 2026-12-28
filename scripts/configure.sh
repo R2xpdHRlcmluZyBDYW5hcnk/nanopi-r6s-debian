@@ -38,9 +38,10 @@ install -Dm644 "$repo/config/90-r6s-zram.conf" "$r/etc/sysctl.d/90-r6s-zram.conf
 install -Dm644 "$repo/config/70-r6s-net.rules" "$r/etc/udev/rules.d/70-r6s-net.rules"
 install -Dm644 "$repo/config/10-root.conf" "$r/etc/ssh/sshd_config.d/10-root.conf"
 install -Dm644 "$repo/config/r6s-firstboot.service" "$r/etc/systemd/system/r6s-firstboot.service"
+# PAM's unix_update can replace /etc/shadow with a shadow_history_t inode.
+install -m644 "$repo/config/r6s-shadow."{path,service} "$r/etc/systemd/system/"
 install -Dm644 "$repo/config/cpupower-performance.service" "$r/etc/systemd/system/cpupower-performance.service"
 install -Dm644 "$repo/config/ssh-after-setup.conf" "$r/etc/systemd/system/ssh.service.d/10-setup.conf"
-install -Dm755 "$repo/scripts/r6s-firstboot" "$r/usr/local/sbin/r6s-firstboot"
 for dir in postinst.d postrm.d; do
     install -Dm755 "$repo/scripts/zz-r6s-boot" "$r/etc/kernel/$dir/zz-r6s-boot"
 done
@@ -51,6 +52,7 @@ printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf
 sys() { systemctl --root="$r" --quiet "$@"; }
 sys mask ssh.socket sshd-keygen.service systemd-firstboot.service
 sys enable auditd.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
+    r6s-shadow.path r6s-shadow.service \
     serial-getty@ttyS2.service r6s-firstboot.service ssh.service cpupower-performance.service
 
 # Private mounts and no network. Never run netplan apply or start target services.
@@ -69,8 +71,11 @@ chroot root /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
   LC_ALL=C SYSTEMD_OFFLINE=1 /bin/bash -seu <<'TARGET'
 test "$(dpkg --print-architecture)" = arm64
 test -z "$(dpkg --audit)"
-usermod -p '!' root
-passwd -S root | grep -q '^root L '
+# Only the offline image gets the public setup password. Never reset it at boot.
+printf 'root:changeme\n' | chpasswd
+passwd --expire root
+passwd -S root | grep -q '^root P '
+test "$(getent shadow root | cut -d: -f3)" = 0
 k=$(basename "$(readlink -e /vmlinuz)")
 k=${k#vmlinuz-}
 while read -r module; do
@@ -91,7 +96,8 @@ done
 mkdir -p /run/sshd
 ssh-keygen -q -t ed25519 -N '' -f /run/test-key
 /usr/sbin/sshd -T -h /run/test-key >/run/sshd.effective
-for setting in 'permitrootlogin yes' 'passwordauthentication yes' 'permitemptypasswords no'; do
+for setting in 'usepam yes' 'permitrootlogin yes' 'kbdinteractiveauthentication yes' \
+               'passwordauthentication no' 'permitemptypasswords no'; do
     grep -Fxq "$setting" /run/sshd.effective
 done
 TARGET
@@ -105,6 +111,7 @@ mkimage -C none -A arm -T script -n 'NanoPi R6S Debian 13' \
 # No host filesystems are mounted in the chroot here.
 chroot "$r" /bin/sh -ec 'setfiles -F -c /etc/selinux/default/policy/policy.* /etc/selinux/default/contexts/files/file_contexts /'
 systemd-analyze --root="$r" verify --man=no r6s-firstboot.service ssh.service \
+    r6s-shadow.path r6s-shadow.service \
     serial-getty@ttyS2.service systemd-networkd.service cpupower-performance.service
 python3 "$repo/tests/check.py" "$w"
 unshare --net python3 "$repo/tests/firstboot.py" "$r"

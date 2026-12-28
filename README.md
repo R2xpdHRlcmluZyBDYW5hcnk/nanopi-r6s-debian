@@ -4,7 +4,7 @@
 
 Build a headless Debian 13 (Trixie) image for the NanoPi R6S (RK3588S) and flash it to microSD or eMMC.
 
-**You need a 3.3 V TTL serial adapter for the first boot.** Set the root password over the serial console before connecting over SSH.
+**[First login](#first-login)** Find `nanopi-r6s` on your router and connect over SSH as `root` with the initial password `changeme`. You must change it on first login. Use a trusted LAN. No serial adapter is required.
 
 ## Build
 
@@ -114,14 +114,20 @@ If you plan to leave the card in the R6S after installing to eMMC, build a separ
 
 ### First login
 
-1. With the board powered off, connect the [debug UART](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Configure_parameters_for_serial_port). Cross TX and RX, connect GND and leave the adapter's power pin disconnected. Use **3.3 V TTL, 1500000 baud, 8N1, no flow control**.
-2. Connect Ethernet to a trusted network and power on the board. At `Set the root password to enable SSH`, type the password twice. Input stays hidden.
-3. Log in as `root` on the console and run `ip -br address`, or find the lease on your DHCP server.
-4. Connect with `ssh root@<ip-address>`. To check the host fingerprint, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the console.
+1. Connect one Ethernet port to a trusted LAN and power on the R6S. Find `nanopi-r6s` in the router's DHCP leases or connected devices and note its IP address. All three ports advertise this hostname over DHCP.
+2. Open a terminal and run `ssh root@<ip-address>`, replacing `<ip-address>` with that address. If the router provides local name resolution, you can also run `ssh root@nanopi-r6s`.
+3. Enter `changeme`. The first login requires a password change. If prompted for `Current password:`, enter `changeme` again. Type your new password twice. Input stays hidden.
+4. If SSH closes the connection, reconnect with the new password. If you disconnect before saving the change, the next login will still require it.
 
-The image ships with a locked root account and no SSH keys. The [first-boot service](config/r6s-firstboot.service) runs on `ttyS2`. Once the password is set, [the setup script](scripts/r6s-firstboot) generates host keys and writes `/var/lib/r6s/password-set`. If setup stops before that file is written, the prompt returns on the next boot.
+**The initial password is public. Anyone who can reach SSH could change it first.** The [SSH configuration](config/10-root.conf) permits root password login on all interfaces and rejects empty passwords. The image has no firewall rules. Use an isolated network for setup and keep SSH off the public Internet.
 
-The [SSH configuration](config/10-root.conf) allows root to log in with a password on all interfaces, overriding [Debian's default](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#PermitRootLogin). Empty passwords are disabled. **Keep SSH off the public Internet.** The image has no firewall rules.
+Use a client with [keyboard-interactive authentication](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#KbdInteractiveAuthentication) enabled, as in the default OpenSSH client. This lets PAM handle both password entry and the mandatory change under enforcing SELinux. A client restricted to the SSH `password` method cannot log in.
+
+The builder marks the root password expired with [`passwd --expire`](https://manpages.debian.org/trixie/passwd/passwd.1.en.html). The [boot service](config/r6s-firstboot.service) generates missing host keys on the device before SSH starts. Reboots preserve the new password and host keys.
+
+When PAM replaces `/etc/shadow`, a [systemd path unit](config/r6s-shadow.path) triggers [`restorecon`](config/r6s-shadow.service) to restore the active file's `shadow_t` label. The same check runs at boot.
+
+The optional [debug UART](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Configure_parameters_for_serial_port) can help diagnose network issues or verify the SSH host fingerprint. Use 3.3 V TTL, 1500000 baud, 8N1, no flow control. With power off, cross TX and RX, connect GND and leave the power pin disconnected. After login, run `ip -br address` and `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 
 ### Use the rest of the drive
 
@@ -202,18 +208,18 @@ findmnt -no SOURCE /boot
 
 ## Tests
 
-The build checks the [root filesystem](tests/check.py), [initial password setup](tests/firstboot.py) and [disk image](scripts/pack.sh). Run `python3 tests/properties.py` separately to check partition layouts, zram rounding and interrupted setup.
+The build checks the [root filesystem](tests/check.py), [host key generation and password persistence](tests/firstboot.py) and [disk image](scripts/pack.sh). Run `python3 tests/properties.py` separately to check partition layouts, zram rounding and interrupted setup.
 
 To try the image before flashing it, run [boot_vm.py](tests/boot_vm.py) as a regular user. QEMU boots a temporary copy twice with different amounts of RAM. The test checks serial login, SSH password authentication, host key persistence and zram sizing.
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-system-arm
+sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect
 sudo chown "$(id -u):$(id -g)" out/r6s-trixie.img
 chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 ```
 
-To test DHCPv4, SLAAC and default routes on three virtual NICs, run the test in a separate network namespace. This requires user namespaces.
+For an SSH-first test, use a fresh network namespace. The test forwards port 2222 only on its isolated loopback, checks mandatory password rotation and interrupted setup, and verifies DHCPv4 hostname packets, SLAAC and routes on all three NICs. This requires user namespaces.
 
 ```bash
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img

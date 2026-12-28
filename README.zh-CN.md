@@ -4,7 +4,7 @@
 
 为 NanoPi R6S（RK3588S）构建无桌面的 Debian 13（Trixie）镜像，可写入 TF 卡或 eMMC。
 
-**首次开机需要 3.3 V TTL 串口转接器。** 先在串口设置 root 密码，之后就可以通过 SSH 登录。
+**[首次登录](#首次登录)** 在路由器里找到 `nanopi-r6s`，通过 SSH 用 `root` 和初始密码 `changeme` 登录。首次登录必须改密，无需串口。请只在可信局域网中完成设置。
 
 ## 构建镜像
 
@@ -114,14 +114,20 @@ sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
 
 ### 首次登录
 
-1. 断电接好[调试串口](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Configure_parameters_for_serial_port)。TX 和 RX 交叉连接，接上 GND，转接器的电源脚留空。使用 **3.3 V TTL，1500000 波特，8N1，无流控**。
-2. 接入可信网络，给 R6S 上电。看到 `Set the root password to enable SSH` 后输入两遍密码，输入时屏幕不回显。
-3. 在串口用 `root` 登录，运行 `ip -br address` 查看地址，也可以在上游 DHCP 服务器上查租约。
-4. 使用 `ssh root@<ip-address>` 连接。首次连接时，可在串口执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 核对主机指纹。
+1. 只接一根网线到可信的局域网，给 R6S 上电。在路由器的 DHCP 租约或已连接设备列表中查找 `nanopi-r6s`，记下它的 IP 地址。三个网口都会通过 DHCP 发送这个主机名。
+2. 在终端执行 `ssh root@<设备的IP地址>`，把尖括号和其中的文字换成实际地址。如果路由器提供本地名称解析，也可以直接执行 `ssh root@nanopi-r6s`。
+3. 输入初始密码 `changeme`。系统会强制修改密码。如果提示 `Current password:`，再输入一次 `changeme`，然后输入两遍新密码。输入时屏幕不会回显。
+4. 改密后如果连接关闭，用新密码重新连接。若在保存前中断，下次登录仍须改密。
 
-镜像里的 root 账户初始锁定，不预置 SSH 密钥。[首次启动服务](config/r6s-firstboot.service) 在 `ttyS2` 上运行。设置密码后，[脚本](scripts/r6s-firstboot) 生成 SSH 主机密钥并写入 `/var/lib/r6s/password-set`。如果在写入该文件之前中断，下次开机会再次提示设置密码。
+**初始密码公开，能连入 SSH 的其他人也能抢先改密。** [SSH 配置](config/10-root.conf) 允许 root 在所有网口使用密码登录，禁止空密码。镜像没有预设防火墙规则。改密前只接入受控网络，不要将 SSH 直接暴露到公网。
 
-[SSH 配置](config/10-root.conf) 覆盖了 [Debian 对 root 登录的默认限制](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#PermitRootLogin)，允许 root 在所有网口使用密码登录，禁止空密码。镜像没有预设防火墙规则，**不要将 SSH 直接暴露到公网**。
+请使用启用了[键盘交互认证](https://manpages.debian.org/trixie/openssh-server/sshd_config.5.en.html#KbdInteractiveAuthentication)的客户端，OpenSSH 客户端默认支持。这样 PAM 可以在 SELinux 强制模式下处理密码验证和首次改密。仅启用 SSH `password` 认证方式的客户端无法登录。
+
+构建时用 [`passwd --expire`](https://manpages.debian.org/trixie/passwd/passwd.1.en.html) 将 root 密码标为过期。[开机服务](config/r6s-firstboot.service) 在 SSH 启动前为本机生成缺失的主机密钥，重启会保留已设置的密码和密钥。
+
+PAM 改密时会替换 `/etc/shadow`。[systemd 路径单元](config/r6s-shadow.path) 监测到变化后会触发 [`restorecon`](config/r6s-shadow.service)，恢复当前密码文件应有的 `shadow_t` 标签。每次开机也会执行这项检查。
+
+可选的[调试串口](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Configure_parameters_for_serial_port)可用于排查网络问题或核对主机指纹。使用 3.3 V TTL、1500000 波特、8N1、无流控，断电时交叉连接 TX 和 RX，接上 GND，电源脚留空。登录后可运行 `ip -br address` 和 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`。
 
 ### 扩容
 
@@ -202,18 +208,18 @@ findmnt -no SOURCE /boot
 
 ## 测试
 
-构建时会自动检查[根文件系统](tests/check.py)、[首次设置密码](tests/firstboot.py)和[镜像文件](scripts/pack.sh)。还可以单独运行 `python3 tests/properties.py`，检查分区布局、zram 容量取整和首次设置中断后的处理。
+构建时会自动检查[根文件系统](tests/check.py)、[主机密钥生成和密码保留](tests/firstboot.py)和[镜像文件](scripts/pack.sh)。还可以单独运行 `python3 tests/properties.py`，检查分区布局、zram 容量取整和首次设置中断后的处理。
 
 写卡前可以用普通用户运行 [boot_vm.py](tests/boot_vm.py)。QEMU 会用不同的内存大小启动同一份临时镜像两次，测试串口登录、SSH 密码认证、主机密钥是否保留，以及 zram 容量是否随内存变化。
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-system-arm
+sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect
 sudo chown "$(id -u):$(id -g)" out/r6s-trixie.img
 chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 ```
 
-要测试三个虚拟网口的 DHCPv4、SLAAC 和默认路由，在独立的网络命名空间内运行下面的命令。主机需要支持用户命名空间。
+要实测首次 SSH 登录，在新的网络命名空间内运行以下命令。测试只在隔离的回环接口上转发 2222 端口，验证强制改密、中断重试、三个网口实际发送的 DHCPv4 主机名、SLAAC 和路由。主机需要支持用户命名空间。
 
 ```bash
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img

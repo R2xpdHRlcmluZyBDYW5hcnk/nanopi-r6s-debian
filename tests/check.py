@@ -27,13 +27,18 @@ ports = {"wan": "0003:31:00.0", "lan1": "0004:41:00.0", "lan2": "fe1c0000.ethern
 rules = (r / "etc/udev/rules.d/70-r6s-net.rules").read_text()
 pairs = re.findall(r'KERNELS=="([^"]+)", NAME:="([^"]+)"', rules)
 check(len(pairs) == 3 and {name: path for path, name in pairs} == ports, "physical port mapping")
+check((r / "etc/hostname").read_text().strip() == "nanopi-r6s"
+      and "127.0.1.1 nanopi-r6s" in (r / "etc/hosts").read_text().splitlines(),
+      "discoverable hostname matches local resolution")
 net = yaml.safe_load((r / "etc/netplan/10-r6s.yaml").read_text())["network"]
 check(net["renderer"] == "networkd" and set(net["ethernets"]) == ports.keys(), "Netplan ownership")
 for index, name in enumerate(ports, 1):
     cfg = net["ethernets"][name]
     check(all(cfg[k] is True for k in ("dhcp4", "dhcp6", "accept-ra", "optional"))
           and not set(cfg).intersection({"addresses", "macaddress", "gateway4", "gateway6", "routes"})
-          and all(cfg[f"dhcp{x}-overrides"]["route-metric"] == index * 100 for x in (4, 6)),
+          and all(cfg[f"dhcp{x}-overrides"] == {
+              "route-metric": index * 100, "send-hostname": True, "use-hostname": False
+          } for x in (4, 6)),
           name + " DHCP, no fixed address or cloned MAC")
 
 check((r / "etc/machine-id").stat().st_size == 0 and not (r / "var/lib/systemd/random-seed").exists(),
@@ -43,18 +48,21 @@ auth = [p for p in r.rglob("authorized_keys*") if p != r/"usr/share/man/man5/aut
 check(not list((r / "etc/ssh").glob("ssh_host_*")) and not auth
       and all(p.is_dir() and not p.is_symlink() and not list(p.iterdir()) for p in r.rglob(".ssh")),
       "no preinstalled SSH keys")
-shadow = (r / "etc/shadow").read_text().splitlines()
-check([s.split(":")[1] for s in shadow if s.startswith("root:")] == ["!"]
-      and not (r / "var/lib/r6s/password-set").exists(), "root locked, setup pending")
+root_entry, = [s.split(":") for s in (r / "etc/shadow").read_text().splitlines() if s.startswith("root:")]
+check(root_entry[1].startswith("$") and root_entry[2] == "0",
+      "root password hashed and expired before first login")
 unit = r / "etc/systemd/system"
 for name in ["r6s-firstboot.service", "ssh.service", "systemd-networkd.service",
+             "r6s-shadow.path", "r6s-shadow.service",
              "systemd-resolved.service", "serial-getty@ttyS2.service", "cpupower-performance.service"]:
     check(get("systemctl", "--root", r, "is-enabled", name) == "enabled", name + " enabled")
 check(all(os.readlink(unit / name) == "/dev/null" for name in ("ssh.socket", "sshd-keygen.service")),
       "no socket activation or early key generation")
 drop = (unit / "ssh.service.d/10-setup.conf").read_text().splitlines()
-check({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service",
-       "ConditionPathExists=/var/lib/r6s/password-set"} <= set(drop), "SSH starts after setup only")
+check({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service"} <= set(drop)
+      and not any(line.startswith("Condition") for line in drop)
+      and "ExecStart=/usr/bin/ssh-keygen -A" in (unit/"r6s-firstboot.service").read_text().splitlines(),
+      "SSH requires host keys without a serial password prompt")
 
 # Restrict the image to minbase, explicitly requested tools and their Debian
 # dependencies. dpkg --audit runs in configure.sh before this inventory check.
@@ -82,7 +90,7 @@ check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
       and get("systemctl", "--root", r, "is-enabled", "auditd.service") == "enabled",
       "SELinux default policy enforcing, audit enabled, no AppArmor")
 for name in ("/", "/boot", "/etc/shadow", "/usr/lib/systemd/systemd", "/usr/sbin/sshd",
-             "/usr/local/sbin/r6s-firstboot", "/etc/kernel/postinst.d/zz-r6s-boot",
+             "/etc/systemd/system/r6s-firstboot.service", "/etc/kernel/postinst.d/zz-r6s-boot",
              "/etc/kernel/postrm.d/zz-r6s-boot", "/boot/r6s.dtb", "/boot/extlinux/extlinux.conf",
              "/boot/boot.scr"):
     expected = get("chroot", r, "/usr/sbin/matchpathcon", "-n", name)
