@@ -32,7 +32,7 @@ mkdir -p "$r/var/lib/dbus"
 ln -s /etc/machine-id "$r/var/lib/dbus/machine-id"
 ln -s ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 rm -f "$r"/etc/ssh/ssh_host_* "$r/var/lib/systemd/random-seed"
-install -Dm600 "$repo/config/10-r6s.yaml" "$r/etc/netplan/10-r6s.yaml"
+install -Dm644 "$repo/config/10-r6s-network.conf" "$r/etc/NetworkManager/conf.d/10-r6s-network.conf"
 install -Dm644 "$repo/config/zram-generator.conf" "$r/etc/systemd/zram-generator.conf"
 install -Dm644 "$repo/config/90-r6s-zram.conf" "$r/etc/sysctl.d/90-r6s-zram.conf"
 install -Dm644 "$repo/config/70-r6s-net.rules" "$r/etc/udev/rules.d/70-r6s-net.rules"
@@ -50,12 +50,15 @@ sed -i 's/^SELINUX=.*/SELINUX=enforcing/' "$r/etc/selinux/config"
 grep -Fxq SELINUXTYPE=default "$r/etc/selinux/config"
 printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf.d/r6s"
 sys() { systemctl --root="$r" --quiet "$@"; }
-sys mask ssh.socket sshd-keygen.service systemd-firstboot.service
-sys enable auditd.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
+sys mask ssh.socket sshd-keygen.service systemd-firstboot.service \
+    systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
+sys enable auditd.service NetworkManager.service systemd-resolved.service systemd-timesyncd.service \
     r6s-shadow.path r6s-shadow.service \
     serial-getty@ttyS2.service r6s-firstboot.service ssh.service cpupower-performance.service
+# Enabling NetworkManager also enables its wait service. Unplugged ports are normal.
+sys disable NetworkManager-wait-online.service
 
-# Private mounts and no network. Never run netplan apply or start target services.
+# Private mounts and no network. Never start target services or apply host sysctls.
 unshare --mount --propagation private --net --pid --fork bash -seu <<'NS'
 mount -t proc -o ro,nosuid,nodev,noexec proc root/proc
 mount -t sysfs -o ro,nosuid,nodev,noexec sysfs root/sys
@@ -88,9 +91,17 @@ for item in dw_mmc-rockchip.ko sdhci-of-dwcmshc.ko ext4.ko 70-r6s-net.rules; do
     grep -Fq "/$item" /run/ramfs.list
 done
 /run/r6s-build-boot
-netplan generate
-for name in wan lan1 lan2; do
-    grep -Fxq 'DHCP=yes' "/run/systemd/network/10-netplan-$name.network"
+# Keep the same port priority for both address families.
+profiles=/etc/NetworkManager/system-connections
+install -d -m700 "$profiles"
+for port in wan:100 lan1:200 lan2:300; do
+    name=${port%:*}
+    metric=${port#*:}
+    nmcli --offline connection add type ethernet con-name "$name" ifname "$name" \
+        connection.autoconnect yes ipv4.method auto ipv4.route-metric "$metric" \
+        ipv4.dhcp-send-hostname yes ipv6.method auto ipv6.route-metric "$metric" \
+        ipv6.dhcp-send-hostname yes ipv6.addr-gen-mode eui64 >/run/profile
+    install -m600 /run/profile "$profiles/$name.nmconnection"
 done
 # Validate the effective SSH policy using a disposable key held only in tmpfs.
 mkdir -p /run/sshd
@@ -112,6 +123,6 @@ mkimage -C none -A arm -T script -n 'NanoPi R6S Debian 13' \
 chroot "$r" /bin/sh -ec 'setfiles -F -c /etc/selinux/default/policy/policy.* /etc/selinux/default/contexts/files/file_contexts /'
 systemd-analyze --root="$r" verify --man=no r6s-firstboot.service ssh.service \
     r6s-shadow.path r6s-shadow.service \
-    serial-getty@ttyS2.service systemd-networkd.service cpupower-performance.service
+    serial-getty@ttyS2.service NetworkManager.service cpupower-performance.service
 python3 "$repo/tests/check.py" "$w"
 unshare --net python3 "$repo/tests/firstboot.py" "$r"

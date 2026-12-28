@@ -15,7 +15,7 @@ sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
   systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
-  binutils python3 python3-yaml build-essential bison flex bc swig \
+  binutils python3 build-essential bison flex bc swig \
   libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
 
@@ -135,7 +135,7 @@ PAM 改密时会替换 `/etc/shadow`。[systemd 路径单元](config/r6s-shadow.
 
 ## 网口
 
-[udev](config/70-r6s-net.rules) 按硬件路径命名网口。[Netplan](config/10-r6s.yaml) 使用 systemd-networkd 管理网络，DNS 由 systemd-resolved 处理。
+[udev](config/70-r6s-net.rules) 按硬件路径命名网口。NetworkManager 统一管理 IPv4 和 IPv6，并[将 DNS 配置交给 systemd-resolved](config/10-r6s-network.conf)。[构建脚本](scripts/configure.sh) 在 `/etc/NetworkManager/system-connections/` 下为每个网口生成一份自动连接配置，连接名与接口名一致。
 
 | 面板标识 | 接口名 | 硬件路径和控制器 | 路由 metric |
 | --- | --- | --- | ---: |
@@ -143,14 +143,15 @@ PAM 改密时会替换 `/etc/shadow`。[systemd 路径单元](config/r6s-shadow.
 | LAN1 | `lan1` | `0004:41:00.0` r8169 | 200 |
 | LAN2 | `lan2` | `fe1c0000.ethernet` SoC GMAC | 300 |
 
-每个网口都独立运行 DHCPv4 和 DHCPv6 客户端，并接收 IPv6 路由通告。未接网线的接口不会拖慢启动。其他条件相同时，系统优先使用 metric 较小的路由。默认不开启网桥、转发、NAT 或 DHCP 服务端。
+三个网口均通过 DHCPv4 获取 IPv4 地址（`ipv4.method auto`）。IPv6 默认使用 [`ipv6.method auto`](https://manpages.debian.org/trixie/network-manager/nm-settings-nmcli.5.en.html#ipv6_setting)，由 NetworkManager 处理路由通告（RA）。当上游通告带有自主配置标志（A）的 /64 前缀时，NetworkManager 通过 SLAAC 和 EUI-64 接口标识生成地址。上游设置受管标志（M）时，NetworkManager 会通过 DHCPv6 请求地址。
 
-SLAAC 需要上游路由器通告带有自主配置标志（A）的 /64 前缀。[Netplan](https://netplan.readthedocs.io/en/latest/netplan-yaml/) 已设置 `accept-ra: true`，即使没有 DHCPv6 租约，[networkd](https://www.freedesktop.org/software/systemd/man/latest/systemd.network.html#UseAutonomousPrefix=) 也能根据通告生成 IPv6 地址。
+未接网线的接口不会拖慢启动。上表中的 metric 同时适用于 IPv4 和 IPv6。其他条件相同时，系统优先使用 metric 较小的路由。默认不开启网桥、转发、NAT 或 DHCP 服务端。
 
 ```bash
-networkctl status wan lan1 lan2
-netplan get
-ip route
+nmcli device status
+nmcli -f NAME,DEVICE connection show --active
+nmcli -f ipv4.method,ipv4.route-metric,ipv6.method,ipv6.route-metric connection show wan
+ip -4 route
 ip -6 route
 ip -6 address show scope global
 resolvectl status
@@ -219,7 +220,7 @@ chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 ```
 
-要实测首次 SSH 登录，在新的网络命名空间内运行以下命令。测试只在隔离的回环接口上转发 2222 端口，验证强制改密、中断重试、三个网口实际发送的 DHCPv4 主机名、SLAAC 和路由。主机需要支持用户命名空间。
+要实测首次 SSH 登录，在新的网络命名空间内运行以下命令。测试只在隔离的回环接口上转发 2222 端口，验证强制改密和中断重试。脚本还会检查三个网口实际启用的 NetworkManager 连接、DHCPv4 报文中的主机名、DNS、SLAAC 和路由优先级，再断开并重新连接 `wan`，验证 IPv4 和 IPv6 路由能否切换并恢复。主机需要支持用户命名空间。
 
 ```bash
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img

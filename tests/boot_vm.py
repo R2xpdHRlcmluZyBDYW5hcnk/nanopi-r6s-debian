@@ -122,19 +122,36 @@ def check_dhcp_hostname(capture):
 
 
 def network_check(send, until):
-    send(b"echo BEGIN_''LEASE; ip -color=never -4 -br addr; "
+    send(b"echo BEGIN_''LEASE; nmcli -c no -t -f NAME,DEVICE con show --active; "
+         b"for n in wan lan1 lan2; do echo PROFILE $n "
+         b"$(nmcli -c no -g ipv4.method,ipv6.method con show $n); "
+         b"done; resolvectl dns | cat; ip -color=never -4 -br addr; "
          b"ip -color=never -4 route show default; ip -color=never -6 -o addr show scope global; "
          b"ip -color=never -6 route show default; echo END_''LEASE")
     until(b"BEGIN_LEASE")
     result = until(b"END_LEASE").decode(errors="replace")
     for n, name in enumerate(("wan", "lan1", "lan2")):
+        require(f"{name}:{name}" in result.splitlines(), name+" active NetworkManager profile")
+        require(f"PROFILE {name} auto auto" in result.splitlines(), name+" dual-stack auto configuration")
+        require(re.search(rf"\({name}\): .*10\.77\.{n}\.3\b", result), name+" DHCP DNS in resolved")
         require(re.search(rf"\b{name}\s+UP\s+10\.77\.{n}\.15/24\b", result), name+" DHCPv4")
         require(re.search(rf"\b{name}\s+inet6 fd42:{n+1}::5054:ff:fe01:10{n}/64\b", result),
                 name+" SLAAC EUI-64 address")
         for proto in ("dhcp", "ra"):
             require(re.search(rf"default .* dev {name} proto {proto} .*?metric {(n+1)*100}\b", result),
                     name+" "+proto+" route")
-        print("PASS:", name, "DHCPv4, SLAAC and both default route metrics")
+        print("PASS:", name, "NetworkManager DHCPv4, DNS, SLAAC and both default route metrics")
+
+    # The guest serial console stays connected while WAN goes down and back up.
+    # Route lookups do not transmit packets.
+    send(b"preferred() { ip -4 route get 192.0.2.1 | grep -qw \"dev $1\" && "
+         b"ip -6 route get 2001:db8::1 | grep -qw \"dev $1\"; }; "
+         b"preferred wan && nmcli -w 15 device disconnect wan && preferred lan1 && echo FAILOVER_''OK")
+    until(b"FAILOVER_OK")
+    send(b"nmcli -w 15 connection up wan && for i in {1..30}; do "
+         b"preferred wan && echo RECOVERY_''OK && break; sleep 1; done")
+    until(b"RECOVERY_OK")
+    print("PASS: both address families switch to lan1 and return to wan after reconnection")
 
 
 def boot(work, uuid, password, first, network=False):
@@ -221,6 +238,10 @@ def boot(work, uuid, password, first, network=False):
              b"&& echo POLICY_''OK")
         until(b"POLICY_OK")
         print("PASS: SELinux enforcing, shadow label verified, AppArmor inactive, no lost audit records")
+        send(b"systemctl is-active --quiet NetworkManager && systemctl is-active --quiet systemd-resolved "
+             b"&& ! systemctl is-active --quiet systemd-networkd && echo NM_''OK")
+        until(b"NM_OK")
+        print("PASS: NetworkManager and resolved active, networkd inactive")
         # Both Debian hook events must follow the selected /vmlinuz.
         send(b"k=$(uname -r); /etc/kernel/postinst.d/zz-r6s-boot && "
              b"/etc/kernel/postrm.d/zz-r6s-boot && "

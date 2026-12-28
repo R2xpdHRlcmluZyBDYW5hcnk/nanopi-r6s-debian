@@ -15,7 +15,7 @@ sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
   systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
-  binutils python3 python3-yaml build-essential bison flex bc swig \
+  binutils python3 build-essential bison flex bc swig \
   libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
 
@@ -135,7 +135,7 @@ The root partition doesn't grow automatically. With both partitions unmounted, u
 
 ## Ethernet
 
-[udev](config/70-r6s-net.rules) names the ports by hardware path. [Netplan](config/10-r6s.yaml) uses systemd-networkd for all three ports and systemd-resolved for DNS.
+[udev](config/70-r6s-net.rules) names each port by hardware path. NetworkManager manages both IPv4 and IPv6 and [passes DNS settings to systemd-resolved](config/10-r6s-network.conf). The [builder](scripts/configure.sh) creates one autoconnect profile per port in `/etc/NetworkManager/system-connections/`. Each profile has the same name as its interface.
 
 | Port | Interface | Hardware path and controller | Route metric |
 | --- | --- | --- | ---: |
@@ -143,14 +143,15 @@ The root partition doesn't grow automatically. With both partitions unmounted, u
 | LAN1 | `lan1` | `0004:41:00.0` r8169 | 200 |
 | LAN2 | `lan2` | `fe1c0000.ethernet` SoC GMAC | 300 |
 
-All three ports run DHCPv4 and DHCPv6 clients and accept IPv6 router advertisements. Each port works independently. Unplugged ports don't delay boot. With otherwise equal routes, the lowest metric wins. Bridging, forwarding, NAT and DHCP servers are off by default.
+All three ports use DHCPv4 (`ipv4.method auto`). With [`ipv6.method auto`](https://manpages.debian.org/trixie/network-manager/nm-settings-nmcli.5.en.html#ipv6_setting), NetworkManager processes router advertisements (RAs). A /64 prefix with the autonomous flag enables SLAAC with an EUI-64 interface identifier. If the router sets the managed flag, NetworkManager requests an address via DHCPv6.
 
-For SLAAC, the upstream router must advertise a /64 prefix with the autonomous flag set. [Netplan](https://netplan.readthedocs.io/en/latest/netplan-yaml/) sets `accept-ra: true` so [networkd](https://www.freedesktop.org/software/systemd/man/latest/systemd.network.html#UseAutonomousPrefix=) can configure an IPv6 address even without a DHCPv6 lease.
+Unplugged ports don't delay boot. The metrics above apply to both IPv4 and IPv6. Among otherwise equal routes, the lowest metric wins. Bridging, forwarding, NAT and DHCP servers are off by default.
 
 ```bash
-networkctl status wan lan1 lan2
-netplan get
-ip route
+nmcli device status
+nmcli -f NAME,DEVICE connection show --active
+nmcli -f ipv4.method,ipv4.route-metric,ipv6.method,ipv6.route-metric connection show wan
+ip -4 route
 ip -6 route
 ip -6 address show scope global
 resolvectl status
@@ -219,7 +220,7 @@ chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 ```
 
-For an SSH-first test, use a fresh network namespace. The test forwards port 2222 only on its isolated loopback, checks mandatory password rotation and interrupted setup, and verifies DHCPv4 hostname packets, SLAAC and routes on all three NICs. This requires user namespaces.
+For an SSH-first test, use a fresh network namespace. The test forwards port 2222 only on its isolated loopback and checks mandatory password rotation and interrupted setup. It verifies the active NetworkManager profiles, DHCPv4 hostname packets, DNS, SLAAC and route metrics on all three NICs, then disconnects and reconnects `wan` to test IPv4 and IPv6 failover. This requires user namespaces.
 
 ```bash
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img

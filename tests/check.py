@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Build invariants. Run on the staging directory, before ext4 is populated."""
+import configparser
 import itertools
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+from uuid import UUID
 import zlib
-import yaml
 
 
 def check(value, label):
@@ -30,16 +31,44 @@ check(len(pairs) == 3 and {name: path for path, name in pairs} == ports, "physic
 check((r / "etc/hostname").read_text().strip() == "nanopi-r6s"
       and "127.0.1.1 nanopi-r6s" in (r / "etc/hosts").read_text().splitlines(),
       "discoverable hostname matches local resolution")
-net = yaml.safe_load((r / "etc/netplan/10-r6s.yaml").read_text())["network"]
-check(net["renderer"] == "networkd" and set(net["ethernets"]) == ports.keys(), "Netplan ownership")
+nm = r / "etc/NetworkManager"
+settings = configparser.ConfigParser(interpolation=None)
+settings.read(nm / "conf.d/10-r6s-network.conf")
+check(settings["main"]["dns"] == "systemd-resolved" and settings["main"]["hostname-mode"] == "none"
+      and os.readlink(r / "etc/resolv.conf") == "../run/systemd/resolve/stub-resolv.conf",
+      "NetworkManager uses resolved and preserves the hostname")
+profiles = nm / "system-connections"
+check({p.name for p in profiles.iterdir()} == {name + ".nmconnection" for name in ports},
+      "one NetworkManager profile per port")
+ids = set()
+metrics = {"ipv4": {}, "ipv6": {}}
 for index, name in enumerate(ports, 1):
-    cfg = net["ethernets"][name]
-    check(all(cfg[k] is True for k in ("dhcp4", "dhcp6", "accept-ra", "optional"))
-          and not set(cfg).intersection({"addresses", "macaddress", "gateway4", "gateway6", "routes"})
-          and all(cfg[f"dhcp{x}-overrides"] == {
-              "route-metric": index * 100, "send-hostname": True, "use-hostname": False
-          } for x in (4, 6)),
-          name + " DHCP, no fixed address or cloned MAC")
+    profile = profiles / (name + ".nmconnection")
+    mode = profile.stat()
+    check(not profile.is_symlink() and mode.st_uid == mode.st_gid == 0 and mode.st_mode & 0o777 == 0o600,
+          name + " profile is root-only")
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(profile)
+    con = cfg["connection"]
+    ids.add(UUID(con["uuid"]))
+    check(con["type"] == "ethernet" and con["interface-name"] == con["id"] == name
+          and con.getboolean("autoconnect", fallback=True) and not cfg["ethernet"]
+          and cfg["ipv6"]["addr-gen-mode"] == "eui64", name + " Ethernet autoconnect and EUI-64")
+    for family, priorities in metrics.items():
+        ip = cfg[family]
+        priorities[name] = ip.getint("route-metric")
+        check(ip["method"] == "auto" and ip.getboolean("dhcp-send-hostname")
+              and priorities[name] == index * 100
+              and not any(re.match(r"address|gateway|route\d", k) for k in ip),
+              name + " automatic " + family + " with no fixed addresses or routes")
+check(len(ids) == len(ports), "unique connection UUIDs")
+
+# Exhaust every nonempty set of available default routes. Assume otherwise
+# equivalent routes in the same table, where the lowest metric wins.
+for size in range(1, len(ports) + 1):
+    for available in itertools.combinations(ports, size):
+        check(all(min(available, key=m.get) == available[0] for m in metrics.values()),
+              "matching preferred default route among " + ", ".join(available))
 
 check((r / "etc/machine-id").stat().st_size == 0 and not (r / "var/lib/systemd/random-seed").exists(),
       "fresh machine identity")
@@ -52,12 +81,16 @@ root_entry, = [s.split(":") for s in (r / "etc/shadow").read_text().splitlines()
 check(root_entry[1].startswith("$") and root_entry[2] == "0",
       "root password hashed and expired before first login")
 unit = r / "etc/systemd/system"
-for name in ["r6s-firstboot.service", "ssh.service", "systemd-networkd.service",
+for name in ["r6s-firstboot.service", "ssh.service", "NetworkManager.service",
              "r6s-shadow.path", "r6s-shadow.service",
              "systemd-resolved.service", "serial-getty@ttyS2.service", "cpupower-performance.service"]:
     check(get("systemctl", "--root", r, "is-enabled", name) == "enabled", name + " enabled")
 check(all(os.readlink(unit / name) == "/dev/null" for name in ("ssh.socket", "sshd-keygen.service")),
       "no socket activation or early key generation")
+check(all(os.readlink(unit / name) == "/dev/null" for name in (
+      "systemd-networkd.service", "systemd-networkd.socket", "systemd-networkd-wait-online.service"))
+      and not (unit / "network-online.target.wants/NetworkManager-wait-online.service").is_symlink(),
+      "no competing networkd or wait for disconnected ports")
 drop = (unit / "ssh.service.d/10-setup.conf").read_text().splitlines()
 check({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service"} <= set(drop)
       and not any(line.startswith("Condition") for line in drop)
@@ -75,7 +108,7 @@ pkgs = set(records)
 flavour = os.environ.get("KERNEL_FLAVOUR", "arm64-16k")
 page = {"arm64": (4, 1), "arm64-16k": (16, 2)}[flavour]
 tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek systemd-sysv
-systemd-resolved systemd-timesyncd systemd-zram-generator udev netplan.io iproute2
+systemd-resolved systemd-timesyncd systemd-zram-generator udev network-manager iproute2
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
 tools.add("linux-image-" + flavour)
@@ -84,6 +117,8 @@ tools.update({"selinux-basics", "selinux-policy-default", "selinux-utils", "poli
 wanted = tools | {name for name, fields in records.items()
                   if fields.get("Priority") == "required" or fields.get("Essential") == "yes"}
 check(wanted <= pkgs, "Debian kernel and requested tools")
+check("netplan.io" not in pkgs and not list((r / "etc/netplan").glob("*.yaml")),
+      "no Netplan renderer or YAML profiles")
 selinux = (r / "etc/selinux/config").read_text().splitlines()
 check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
       and "apparmor" not in pkgs and not (r / ".autorelabel").exists()
@@ -92,7 +127,8 @@ check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
 for name in ("/", "/boot", "/etc/shadow", "/usr/lib/systemd/systemd", "/usr/sbin/sshd",
              "/etc/systemd/system/r6s-firstboot.service", "/etc/kernel/postinst.d/zz-r6s-boot",
              "/etc/kernel/postrm.d/zz-r6s-boot", "/boot/r6s.dtb", "/boot/extlinux/extlinux.conf",
-             "/boot/boot.scr"):
+             "/boot/boot.scr", "/etc/NetworkManager/conf.d/10-r6s-network.conf",
+             *(f"/etc/NetworkManager/system-connections/{p}.nmconnection" for p in ports)):
     expected = get("chroot", r, "/usr/sbin/matchpathcon", "-n", name)
     actual = os.getxattr(r / name.lstrip("/"), "security.selinux").rstrip(b"\0").decode()
     check(actual == expected and ":unlabeled_t:" not in actual, "SELinux label on " + name)
