@@ -12,6 +12,7 @@ cd "$w"
 root_mib=$((mib-529))
 mv root/boot boot
 install -d -m755 root/boot
+chroot root /usr/sbin/setfiles -F /etc/selinux/default/contexts/files/file_contexts /boot
 truncate -s 512M boot.fs
 truncate -s "${root_mib}M" root.fs
 mkfs.ext4 -q -F -m0 -L R6SBOOT -U "$(cat boot.uuid)" -O '^orphan_file,^metadata_csum_seed' \

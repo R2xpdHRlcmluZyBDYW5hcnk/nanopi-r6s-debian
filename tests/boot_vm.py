@@ -61,13 +61,20 @@ def network_check(send, until):
 
 
 def boot(work, uuid, password, first, network=False):
+    # A 16 KiB kernel may round a 1 MiB RAM increment out of MemTotal.
+    # Cross a memory block boundary and still test whole/half MiB rounding.
+    entry = (work/"entry").read_text()
+    version = re.search(r"^\s*linux /vmlinuz-([\w.+-]+)$", entry, re.M)[1]
+    expected = 16384 if version.endswith("-arm64-16k") else 4096
+    second_ram = "1665" if expected == 16384 else "1537"
+    security = " ".join(re.findall(r"\b(?:apparmor|security|selinux|enforcing|audit)=\S+", entry))
     # The third virtual PCI UART matches the target firstboot service's ttyS2.
     cmd = ["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "max",
-           "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536" if first else "1537", "-nodefaults",
+           "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536" if first else second_ram, "-nodefaults",
            "-display", "none", "-monitor", "none", "-no-reboot",
            "-serial", "file:console.log", "-device", "virtio-rng-pci",
            "-kernel", "linux", "-initrd", "initrd",
-           "-append", f"root=UUID={uuid} rootfstype=ext4 rw rootwait console=ttyAMA0,115200n8",
+           "-append", f"root=UUID={uuid} rootfstype=ext4 rw rootwait console=ttyAMA0,115200n8 {security}",
            "-drive", "file=guest.img,format=raw,if=virtio"]
     for i, backend in enumerate(("null", "null", "stdio")):
         cmd += ["-chardev", f"{backend},id=s{i}", "-device", f"pci-serial,chardev=s{i}"]
@@ -112,6 +119,27 @@ def boot(work, uuid, password, first, network=False):
         until(b"Password:")
         send(password)
         until(b"# ")
+        send(b"echo PAGE_''SIZE $(getconf PAGESIZE)")
+        until(b"PAGE_SIZE ")
+        require(int(until(b"\n").strip()) == expected, "guest page size")
+        print(f"PASS: guest page size {expected} bytes")
+        send(b"test \"$(getenforce)\" = Enforcing && grep -qw selinux /sys/kernel/security/lsm && "
+             b"! grep -qw apparmor /sys/kernel/security/lsm && "
+             b"systemctl is-active --quiet auditd && "
+             b"matchpathcon -V / /boot /etc/shadow /usr/sbin/sshd /etc/ssh/ssh_host_ed25519_key "
+             b"&& echo POLICY_''OK")
+        until(b"POLICY_OK")
+        print("PASS: SELinux enforcing, AppArmor inactive, auditd active")
+        # Both Debian hook events must follow the selected /vmlinuz.
+        send(b"k=$(uname -r); /etc/kernel/postinst.d/zz-r6s-boot && "
+             b"/etc/kernel/postrm.d/zz-r6s-boot && "
+             b"matchpathcon -V /boot/Image /boot/initrd /boot/r6s.dtb /boot/extlinux/extlinux.conf && "
+             b"grep -Fq \"linux /vmlinuz-$k\" /boot/extlinux/extlinux.conf && "
+             b"cmp /boot/r6s.dtb /usr/lib/linux-image-$k/rockchip/rk3588s-nanopi-r6s.dtb && "
+             b"echo HOOKS_''OK $k")
+        until(b"HOOKS_OK ")
+        require(until(b"\n").strip() == version.encode(), "running kernel and boot hooks")
+        print("PASS: postinst and postrm select the running kernel and its DTB")
         send(b"size=$(awk '/^MemTotal:/ {printf \"%.0f\", int($2/1024)*524288}' /proc/meminfo); "
              b"test $(wc -l </proc/swaps) -eq 2 && "
              b"grep -Eq '^/dev/zram0[[:space:]].*[[:space:]]5$' /proc/swaps && "

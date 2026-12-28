@@ -45,10 +45,12 @@ for dir in postinst.d postrm.d; do
     install -Dm755 "$repo/scripts/zz-r6s-boot" "$r/etc/kernel/$dir/zz-r6s-boot"
 done
 install -m644 "$repo/config/modules" "$r/etc/initramfs-tools/modules"
+sed -i 's/^SELINUX=.*/SELINUX=enforcing/' "$r/etc/selinux/config"
+grep -Fxq SELINUXTYPE=default "$r/etc/selinux/config"
 printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf.d/r6s"
 sys() { systemctl --root="$r" --quiet "$@"; }
 sys mask ssh.socket sshd-keygen.service systemd-firstboot.service
-sys enable systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
+sys enable auditd.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service \
     serial-getty@ttyS2.service r6s-firstboot.service ssh.service cpupower-performance.service
 
 # Private mounts and no network. Never run netplan apply or start target services.
@@ -99,6 +101,9 @@ sed "s/@ROOT_UUID@/$rootid/g" "$repo/config/boot.cmd.in" >"$r/boot/boot.cmd"
 bash -n "$r/boot/boot.cmd"
 mkimage -C none -A arm -T script -n 'NanoPi R6S Debian 13' \
     -d "$r/boot/boot.cmd" "$r/boot/boot.scr" >/dev/null
+# Label the final offline tree with the target's stock policy before first boot.
+# No host filesystems are mounted in the chroot here.
+chroot "$r" /bin/sh -ec 'setfiles -F -c /etc/selinux/default/policy/policy.* /etc/selinux/default/contexts/files/file_contexts /'
 systemd-analyze --root="$r" verify --man=no r6s-firstboot.service ssh.service \
     serial-getty@ttyS2.service systemd-networkd.service cpupower-performance.service
 python3 "$repo/tests/check.py" "$w"

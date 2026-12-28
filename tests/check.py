@@ -64,13 +64,28 @@ for stanza in (r / "var/lib/dpkg/status").read_text().strip().split("\n\n"):
     if fields.get("Status") == "install ok installed":
         records[fields["Package"]] = fields
 pkgs = set(records)
-tools = set("""linux-image-arm64 linux-cpupower initramfs-tools busybox firmware-realtek systemd-sysv
+flavour = os.environ.get("KERNEL_FLAVOUR", "arm64-16k")
+page = {"arm64": (4, 1), "arm64-16k": (16, 2)}[flavour]
+tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek systemd-sysv
 systemd-resolved systemd-timesyncd systemd-zram-generator udev netplan.io iproute2
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
+tools.add("linux-image-" + flavour)
+tools.update({"selinux-basics", "selinux-policy-default", "selinux-utils", "policycoreutils",
+              "policycoreutils-python-utils", "python3-selinux", "auditd"})
 wanted = tools | {name for name, fields in records.items()
                   if fields.get("Priority") == "required" or fields.get("Essential") == "yes"}
 check(wanted <= pkgs, "Debian kernel and requested tools")
+selinux = (r / "etc/selinux/config").read_text().splitlines()
+check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
+      and "apparmor" not in pkgs and not (r / ".autorelabel").exists()
+      and get("systemctl", "--root", r, "is-enabled", "auditd.service") == "enabled",
+      "SELinux default policy enforcing, audit enabled, no AppArmor")
+for name in ("/", "/boot", "/etc/shadow", "/usr/lib/systemd/systemd", "/usr/sbin/sshd",
+             "/usr/local/sbin/r6s-firstboot", "/etc/kernel/postinst.d/zz-r6s-boot"):
+    expected = get("chroot", r, "/usr/sbin/matchpathcon", "-n", name)
+    actual = os.getxattr(r / name.lstrip("/"), "security.selinux").rstrip(b"\0").decode()
+    check(actual == expected and ":unlabeled_t:" not in actual, "SELinux label on " + name)
 cpupower = r / "usr/bin/cpupower"
 check(cpupower.is_file() and os.access(cpupower, os.X_OK), "cpupower executable")
 governor = "cpupower-performance.service"
@@ -114,6 +129,8 @@ check("systemd-zram-generator" in pkgs and zram == [
       and (r / "etc/sysctl.d/90-r6s-zram.conf").read_text().strip() == "vm.page-cluster = 0",
       "only LZ4 zram swap, size and resident limit 50% RAM, priority 5, no read-ahead")
 entry = dict(l.strip().split(maxsplit=1) for l in (b / "extlinux/extlinux.conf").read_text().splitlines())
+check({"apparmor=0", "security=selinux", "enforcing=1", "audit=1"}
+      <= set(entry["append"].split()), "SELinux boot arguments")
 cmd = (b / "boot.cmd").read_bytes()
 scr = (b / "boot.scr").read_bytes()
 check(scr[72:] == cmd and zlib.crc32(scr[64:]) == int.from_bytes(scr[24:28], "big")
@@ -124,6 +141,13 @@ k = entry["linux"].removeprefix("/vmlinuz-")
 check(any((r / "usr/lib/modules" / k / "kernel/drivers/block/zram").glob("zram.ko*")),
       "zram module for selected kernel")
 kernel = (b / ("config-" + k)).read_text().splitlines()
+check({"CONFIG_SECURITY_SELINUX=y", "CONFIG_AUDIT=y", "CONFIG_EXT4_FS_SECURITY=y"}
+      <= set(kernel), "kernel supports SELinux, audit and ext4 security labels")
+with (b / ("vmlinuz-" + k)).open("rb") as source:
+    header = source.read(64)
+check(k.endswith("-" + flavour) and "linux-image-" + k in pkgs
+      and f"CONFIG_ARM64_{page[0]}K_PAGES=y" in kernel and header[56:60] == b"ARM\x64"
+      and (header[24] >> 1) & 3 == page[1], f"kernel package, config and Image agree on {page[0]} KiB pages")
 check("CONFIG_ZRAM_BACKEND_LZ4=y" in kernel and "# CONFIG_ZSWAP_DEFAULT_ON is not set" in kernel,
       "kernel supports LZ4 zram and leaves zswap off")
 check(entry["default"] == entry["label"] == "debian" and entry["initrd"] == "/initrd.img-"+k

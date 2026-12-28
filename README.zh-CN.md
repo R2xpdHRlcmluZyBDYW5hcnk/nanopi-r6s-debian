@@ -8,20 +8,21 @@
 
 ## 构建镜像
 
-在 arm64 或 amd64 的 Debian 13 上构建。预留至少 10 GiB 磁盘空间，并确保能访问 Debian 和 Armbian 软件源。
+在 arm64 或 amd64 的 Debian 13 上构建。预留至少 10 GiB 磁盘空间，确保能访问 Debian 软件源和 GitHub。构建目录所在的文件系统须支持 `security.selinux` 扩展属性。
 
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
   systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
-  binutils python3 python3-yaml
+  binutils python3 python3-yaml build-essential bison flex bc swig \
+  libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
 
 在 amd64 上还要安装 QEMU，才能在 chroot 中运行 arm64 程序。安装后运行 `arch-test`，应显示 `arm64: ok`。
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-user qemu-user-binfmt
+sudo apt-get install --no-install-recommends qemu-user qemu-user-binfmt gcc-aarch64-linux-gnu
 arch-test arm64
 ```
 
@@ -46,14 +47,49 @@ mkdir -p out
 sudo ./build.sh "$PWD/out/r6s-trixie.img"
 ```
 
-默认生成 4 GiB 的镜像并输出 SHA-256 校验值。脚本不会覆盖已有文件，生成的镜像默认只有 root 可读。
+默认生成 4 GiB 的镜像并输出 SHA-256 校验值。脚本不会覆盖已有文件，生成的镜像默认只有 root 可读。构建时自动[从源码编译 U-Boot v2026.10](#从源码构建-u-boot)。
+
+默认使用 **16 KiB 分页**的 [Debian 官方内核](https://packages.debian.org/trixie/linux-image-arm64-16k)。元软件包 `linux-image-arm64-16k` 跟随 Debian 更新，实际文件名为 `/boot/vmlinuz-<版本>-arm64-16k`。如果应用要求 4 KiB 分页，使用 `sudo env KERNEL_FLAVOUR=arm64 ./build.sh "$PWD/out/r6s-4k.img"`。
 
 输出目录要支持硬链接。脚本使用 `/var/tmp` 作为临时目录，需要能执行程序、创建设备节点、在独立的挂载命名空间中挂载文件系统，以及运行 `chroot`。
 
 | 环境变量 | 用法 |
 | --- | --- |
 | `SIZE_MIB` | 镜像大小，范围为 3072 至 65536 MiB。构建 8 GiB 镜像可执行 `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`。 |
-| `LOADER_DEB` | 本地 U-Boot 软件包路径。版本见 [loader.sh](scripts/loader.sh)，脚本会校验软件包和解包后引导文件的 SHA-256。 |
+| `KERNEL_FLAVOUR` | `arm64-16k`（默认）或 `arm64`。两种内核均使用 Debian arm64 用户空间。 |
+| `LOADER_DEB` | 可选，用于复用旧版 Armbian 26.8.3 软件包。[loader.sh](scripts/loader.sh) 会校验软件包和解包后引导文件的 SHA-256。 |
+| `LOADER_BIN`、`LOADER_SHA256` | 下文自行构建的可信 R6S 合并引导文件路径和预期 SHA-256。两者需一起提供，且不能同时设置 `LOADER_DEB`。 |
+
+### 从源码构建 U-Boot
+
+默认使用上游 [U-Boot v2026.10](https://github.com/u-boot/u-boot/releases/tag/v2026.10)，对应提交 [5508406](https://github.com/u-boot/u-boot/tree/5508406582f6f7120dce0c4b3059819a41788db2)。如需单独生成引导文件，使用普通用户执行以下命令。
+
+```bash
+mkdir -p out
+./scripts/build-uboot.sh "$PWD/out/u-boot-rockchip.bin"
+```
+
+[build-uboot.sh](scripts/build-uboot.sh) 按固定的 SHA-256 校验三份下载文件。脚本使用 [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) 编译 U-Boot，并取用两份 [Rockchip 预编译固件](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35)，即 DDR 初始化程序（`ROCKCHIP_TPL`，v1.20，20250926 版）和可信固件（`BL31`，v1.48）。脚本检查板级配置和合并文件中的 FIT 镜像，打印校验值后清理临时编译目录。
+
+要复用引导文件，输入可信构建过程打印的校验值。建议先用备用 TF 卡测试，检查串口显示的启动来源。上游默认启动顺序中 eMMC 排在 TF 卡之前。
+
+```bash
+read -r -p '请输入 build-uboot.sh 打印的 SHA-256：' digest
+sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
+  ./build.sh "$PWD/out/r6s-upstream.img"
+```
+
+镜像构建程序会检查校验值及 FIT 中各组件的完整性，从 32 KiB 偏移处写入合并引导文件，打包后再逐字节回读比对。写卡时只使用完整的 `.img`。
+
+### 检查版本与更新
+
+在 R6S 上执行 `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version`，将结果与[上游发布页](https://github.com/u-boot/u-boot/releases)对照。Debian APT 会更新内核和 `firmware-realtek` 等打包固件。更新 `u-boot-tools` 只更新工具，启动介质上的 U-Boot、DDR 初始化程序和 BL31 仍保持原版本。升级引导程序时，先核对源码和固件版本，重新构建、验证后再写入。
+
+## SELinux
+
+镜像使用 [Debian 默认策略](https://wiki.debian.org/SELinux/Setup)，开机进入强制模式。两条启动路径都禁用 AppArmor。打包前离线设置文件标签，未添加自定义放行规则。
+
+与 AlmaLinux 10 Server 核心策略、管理工具、审计服务和 Python 接口对应的包为 `selinux-policy-default`、`policycoreutils`、`selinux-utils`、`auditd` 和 `python3-selinux`。另装 `selinux-basics` 和 `policycoreutils-python-utils` 便于管理。以 root 身份运行 `getenforce`、`sestatus` 查看状态，运行 `ausearch -m AVC,USER_AVC -ts boot` 查看本次启动后的拒绝记录。
 
 ## 写入镜像
 
@@ -135,7 +171,7 @@ sysctl vm.page-cluster
 
 [mmdebstrap](scripts/bootstrap.sh) 安装 Debian `minbase`、Debian arm64 内核、Realtek 固件、OpenSSH 和命令行工具。系统使用 Debian 官方软件源和安全更新源。
 
-构建脚本从 Armbian 的 `linux-u-boot-nanopi-r6s-vendor` 26.8.3 软件包中提取 `u-boot-rockchip.bin`（U-Boot 2025.10）。[友善派编译脚本](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files)和 [U-Boot 源码](https://github.com/friendlyarm/uboot-rockchip/tree/nanopi6-v2017.09)生成的 `idbloader.img`、`uboot.img` 是分开的，不能直接替换这个 [Rockchip 合并镜像](https://docs.u-boot.org/en/v2025.10/board/rockchip/rockchip.html)。
+使用 [Rockchip 合并镜像](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`。[友善派编译脚本](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files)生成的分离文件布局不同。此前使用的 [Armbian R6S vendor 包](https://apt.armbian.com/pool/main/l/linux-u-boot-nanopi-r6s-vendor/) 26.8.3 基于 [v2025.10](https://github.com/u-boot/u-boot/tree/e50b1e8715011def8aff1588081a2649a2c6cd47)，并包含 Armbian 补丁。
 
 | 起始偏移 | 内容 |
 | ---: | --- |
@@ -143,7 +179,7 @@ sysctl vm.page-cluster
 | 16 MiB | 512 MiB ext4，挂载到 `/boot` |
 | 528 MiB | ext4，挂载到 `/`，镜像末尾留出 1 MiB 存放备用 GPT |
 
-U-Boot 默认读取 [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html)，备用启动脚本为 [boot.scr](config/boot.cmd.in)。安装或删除内核时，[zz-r6s-boot](scripts/zz-r6s-boot) 会更新启动文件并复制对应的 `rk3588s-nanopi-r6s.dtb`。升级前用 `df -h /boot` 检查剩余空间。脚本报错时先修复再重启。
+U-Boot 默认读取 [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html)，备用启动脚本为 [boot.scr](config/boot.cmd.in)。安装和卸载内核时，[两个钩子](scripts/zz-r6s-boot) 都按 Debian 的 `/vmlinuz` 链接选择内核，支持 `-arm64` 和 `-arm64-16k` 两种后缀，并同步更新配套的内核、初始内存盘和 `rk3588s-nanopi-r6s.dtb`。升级前用 `df -h /boot` 检查剩余空间。脚本报错时先修复再重启。启动后运行 `uname -r` 和 `getconf PAGESIZE`，默认页大小应为 16384 字节，普通 `arm64` 内核应为 4096 字节。
 
 用 `findmnt` 查看 `/` 和 `/boot` 分别挂载在哪个设备上。
 

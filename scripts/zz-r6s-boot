@@ -11,7 +11,7 @@ if [[ $0 != /run/r6s-build-boot ]]; then
 fi
 v=$(readlink -e /vmlinuz)
 k=${v#/boot/vmlinuz-}
-[[ $k =~ ^[0-9][a-zA-Z0-9+._-]*-arm64$ ]]
+[[ $k =~ ^[0-9][a-zA-Z0-9+._-]*-arm64(-16k)?$ ]]
 dtb=rk3588s-nanopi-r6s.dtb
 src=/usr/lib/linux-image-$k/rockchip/$dtb
 for f in "$v" "/boot/initrd.img-$k" "$src"; do
@@ -36,7 +36,10 @@ label debian
     linux /vmlinuz-$k
     initrd /initrd.img-$k
     fdt /r6s.dtb
-    append root=$root rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M
+    append root=$root rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M apparmor=0 security=selinux enforcing=1 audit=1
 EOF
 for f in Image initrd r6s.dtb; do mv -Tf "$tmp/$f" "/boot/$f"; done
 mv -Tf "$tmp/extlinux.conf" /boot/extlinux/extlinux.conf
+if [[ $0 != /run/r6s-build-boot ]] && selinuxenabled; then
+    restorecon /boot/{Image,initrd,r6s.dtb,extlinux/extlinux.conf} "$v" "/boot/initrd.img-$k"
+fi

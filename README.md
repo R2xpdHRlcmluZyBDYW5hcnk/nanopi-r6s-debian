@@ -8,20 +8,21 @@ Build a headless Debian 13 (Trixie) image for the NanoPi R6S (RK3588S) and flash
 
 ## Build
 
-Use Debian 13 on arm64 or amd64 with at least 10 GiB free. The build needs access to the Debian and Armbian package repositories.
+Use Debian 13 on arm64 or amd64 with at least 10 GiB free. Allow access to Debian and GitHub. The build filesystem must support `security.selinux` extended attributes.
 
 ```bash
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
   systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
-  binutils python3 python3-yaml
+  binutils python3 python3-yaml build-essential bison flex bc swig \
+  libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
 
 On amd64, install QEMU so the build can run arm64 binaries inside the chroot. Check that `arch-test` prints `arm64: ok`.
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-user qemu-user-binfmt
+sudo apt-get install --no-install-recommends qemu-user qemu-user-binfmt gcc-aarch64-linux-gnu
 arch-test arm64
 ```
 
@@ -46,14 +47,49 @@ mkdir -p out
 sudo ./build.sh "$PWD/out/r6s-trixie.img"
 ```
 
-By default, `build.sh` creates a 4 GiB image readable only by root and prints its SHA-256 digest. It won’t overwrite an existing file.
+By default, `build.sh` creates a 4 GiB image readable only by root and prints its SHA-256 digest. It won’t overwrite an existing file. It automatically [builds U-Boot v2026.10 from source](#build-u-boot-from-source).
+
+The default [Debian kernel](https://packages.debian.org/trixie/linux-image-arm64-16k) uses **16 KiB pages**. The `linux-image-arm64-16k` metapackage tracks Debian updates, so the version in `/boot/vmlinuz-<version>-arm64-16k` changes over time. For applications that require 4 KiB pages, use `sudo env KERNEL_FLAVOUR=arm64 ./build.sh "$PWD/out/r6s-4k.img"`.
 
 The output directory must support hard links. The build uses `/var/tmp` and needs permission to run binaries, create device nodes, mount filesystems in a private namespace and run `chroot`.
 
 | Variable | Usage |
 | --- | --- |
 | `SIZE_MIB` | Image size in MiB, from 3072 to 65536. For an 8 GiB image, run `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`. |
-| `LOADER_DEB` | Path to a local copy of the U-Boot package pinned in [loader.sh](scripts/loader.sh). The script checks the SHA-256 digests of both the package and the extracted binary. |
+| `KERNEL_FLAVOUR` | `arm64-16k` (default) or `arm64`. Both use Debian's arm64 user space. |
+| `LOADER_DEB` | Optional legacy Armbian 26.8.3 package. [loader.sh](scripts/loader.sh) checks the SHA-256 digests of both the package and the binary. |
+| `LOADER_BIN`, `LOADER_SHA256` | Path and expected SHA-256 of a trusted combined R6S image built below. Supply both together and leave `LOADER_DEB` unset. |
+
+### Build U-Boot from source
+
+The default source is [U-Boot v2026.10](https://github.com/u-boot/u-boot/releases/tag/v2026.10), commit [5508406](https://github.com/u-boot/u-boot/tree/5508406582f6f7120dce0c4b3059819a41788db2). To build just the bootloader, run the following as a regular user.
+
+```bash
+mkdir -p out
+./scripts/build-uboot.sh "$PWD/out/u-boot-rockchip.bin"
+```
+
+[build-uboot.sh](scripts/build-uboot.sh) verifies the three downloads against pinned SHA-256 digests. It builds [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) with two [prebuilt Rockchip firmware files](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35), the DDR initializer (`ROCKCHIP_TPL`, v1.20 dated 20250926) and trusted firmware (`BL31`, v1.48). It checks the board configuration and the embedded FIT, prints the digest and removes the temporary build tree.
+
+To reuse this file, enter the digest printed by your trusted build. Test on a spare microSD card and check the boot source on the serial console. The upstream boot order lists eMMC before microSD.
+
+```bash
+read -r -p 'SHA-256 from build-uboot.sh: ' digest
+sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
+  ./build.sh "$PWD/out/r6s-upstream.img"
+```
+
+The image builder checks the digest and FIT payloads, writes the combined binary at 32 KiB and compares the bytes after packing. Flash only the finished `.img`.
+
+### Check versions and updates
+
+On the R6S, run `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` and compare the result with [upstream releases](https://github.com/u-boot/u-boot/releases). Debian APT updates the kernel and packaged firmware such as `firmware-realtek`. Updating `u-boot-tools` leaves U-Boot, DDR initialization and BL31 on the boot medium unchanged. To adopt a newer release, review the source and firmware pins, rebuild and verify before flashing.
+
+## SELinux
+
+The image uses [Debian's default policy](https://wiki.debian.org/SELinux/Setup) in enforcing mode. Both boot paths disable AppArmor. The builder labels files offline before packing. No custom policy exceptions are installed.
+
+The equivalents of AlmaLinux 10 Server's core policy, utilities, audit service and Python bindings are `selinux-policy-default`, `policycoreutils`, `selinux-utils`, `auditd` and `python3-selinux`. The image also includes `selinux-basics` and `policycoreutils-python-utils` for administration. Check `getenforce`, `sestatus` and `ausearch -m AVC,USER_AVC -ts boot` as root.
 
 ## Flash and boot
 
@@ -135,7 +171,7 @@ sysctl vm.page-cluster
 
 [mmdebstrap](scripts/bootstrap.sh) installs Debian `minbase`, the Debian arm64 kernel, Realtek firmware, OpenSSH and command-line tools. The image uses Debian's package and security repositories.
 
-The build extracts `u-boot-rockchip.bin` (U-Boot 2025.10) from Armbian's `linux-u-boot-nanopi-r6s-vendor` 26.8.3 package. The separate `idbloader.img` and `uboot.img` files from [FriendlyElec's build scripts](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files) and [U-Boot tree](https://github.com/friendlyarm/uboot-rockchip/tree/nanopi6-v2017.09) can't replace this [combined Rockchip image](https://docs.u-boot.org/en/v2025.10/board/rockchip/rockchip.html) directly.
+Use the [combined Rockchip image](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`. The separate files from [FriendlyElec's build scripts](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files) have a different layout. For older builds, [Armbian's R6S vendor package](https://apt.armbian.com/pool/main/l/linux-u-boot-nanopi-r6s-vendor/) 26.8.3 used [v2025.10](https://github.com/u-boot/u-boot/tree/e50b1e8715011def8aff1588081a2649a2c6cd47) with Armbian patches.
 
 | Offset | Contents |
 | ---: | --- |
@@ -143,7 +179,7 @@ The build extracts `u-boot-rockchip.bin` (U-Boot 2025.10) from Armbian's `linux-
 | 16 MiB | 512 MiB ext4 mounted at `/boot` |
 | 528 MiB | ext4 mounted at `/`, with 1 MiB left at the end of the image for the backup GPT |
 
-U-Boot reads [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html) with [boot.scr](config/boot.cmd.in) as a fallback. When Debian installs or removes a kernel, [zz-r6s-boot](scripts/zz-r6s-boot) updates the boot files and copies the matching `rk3588s-nanopi-r6s.dtb`. Check `df -h /boot` before upgrading. If the hook fails, fix the error before rebooting.
+U-Boot reads [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html) with [boot.scr](config/boot.cmd.in) as a fallback. Both the post-install and post-removal [hooks](scripts/zz-r6s-boot) follow Debian's `/vmlinuz` symlink, accept `-arm64` and `-arm64-16k` releases and update the matching kernel, initramfs and `rk3588s-nanopi-r6s.dtb`. Check `df -h /boot` before upgrading. If the hook fails, fix the error before rebooting. After boot, check `uname -r` and `getconf PAGESIZE` (16384 by default, 4096 for `arm64`).
 
 To identify the devices mounted at `/` and `/boot`, use `findmnt`.
 

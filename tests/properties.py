@@ -16,7 +16,10 @@ def require(value, message):
 # image. Here we exhaust the size parameter of the planned layout in sectors.
 sector = 512
 mib = 2**20 // sector
-loader_end = 64 + (9723904 + sector - 1) // sector
+# The loader always starts at sector 64. Its end is monotone in its size,
+# so proving the largest permitted length covers every smaller nonempty file.
+loader_end = 64 + ((16 * 2**20 - 32768) + sector - 1) // sector
+require(loader_end == 32768, "maximum combined loader ends at the first partition")
 for size in range(3072, 65536 + 1):
     n = size * mib
     regions = [(0, 34), (64, loader_end), (32768, 32768 + 1048576),

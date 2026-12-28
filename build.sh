@@ -18,9 +18,18 @@ size=${SIZE_MIB:-4096}
 if ! [[ $size =~ ^[1-9][0-9]{3,4}$ ]] || (( size < 3072 || size > 65536 )); then
     echo 'SIZE_MIB must be an integer from 3072 to 65536' >&2; exit 2;
 fi
+export KERNEL_FLAVOUR=${KERNEL_FLAVOUR:-arm64-16k}
+case $KERNEL_FLAVOUR in
+    arm64|arm64-16k) ;;
+    *) echo 'KERNEL_FLAVOUR must be arm64 or arm64-16k' >&2; exit 2 ;;
+esac
 if [[ -n ${LOADER_DEB:-} ]]; then
     LOADER_DEB=$(realpath -e -- "$LOADER_DEB")
     export LOADER_DEB
+fi
+if [[ -n ${LOADER_BIN:-} ]]; then
+    LOADER_BIN=$(realpath -e -- "$LOADER_BIN")
+    export LOADER_BIN
 fi
 scratch=$(mktemp -d /var/tmp/r6s-build.XXXXXXXX)
 partial=
