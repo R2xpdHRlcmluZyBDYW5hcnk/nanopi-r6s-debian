@@ -92,6 +92,13 @@ check(all(os.readlink(unit / name) == "/dev/null" for name in (
       "systemd-networkd.service", "systemd-networkd.socket", "systemd-networkd-wait-online.service"))
       and not (unit / "network-online.target.wants/NetworkManager-wait-online.service").is_symlink(),
       "no competing networkd or wait for disconnected ports")
+nft = subprocess.run(["systemctl", "--root", r, "is-enabled", "nftables.service"],
+                     capture_output=True, text=True)
+check(nft.returncode == 1 and nft.stdout.strip() == "disabled"
+      and os.access(r / "usr/sbin/nft", os.X_OK) and (r / "etc/nftables.conf").read_bytes() == b"",
+      "nft available, nftables.service disabled and no preset rules")
+check(subprocess.check_output(["systemd-analyze", "--root", r, "cat-config", "sysctl.d", "/etc/sysctl.conf"])
+      == (w / "sysctl.defaults").read_bytes(), "Debian sysctl configuration unchanged")
 drop = (unit / "ssh.service.d/10-setup.conf").read_text().splitlines()
 check({"Requires=r6s-firstboot.service", "After=r6s-firstboot.service"} <= set(drop)
       and not any(line.startswith("Condition") for line in drop)
@@ -109,7 +116,7 @@ pkgs = set(records)
 flavour = os.environ.get("KERNEL_FLAVOUR", "arm64")
 page = {"arm64": (4, 1), "arm64-16k": (16, 2)}[flavour]
 tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek device-tree-compiler btrfs-progs systemd-sysv
-systemd-resolved systemd-timesyncd systemd-zram-generator udev network-manager iproute2
+systemd-resolved systemd-timesyncd systemd-zram-generator udev network-manager iproute2 nftables
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
 tools.add("linux-image-" + flavour)
@@ -174,9 +181,8 @@ check("systemd-zram-generator" in pkgs and zram == [
       "compression-algorithm = lz4", "swap-priority = 5"
       ] and not (pkgs & {"zram-tools", "dphys-swapfile", "swapspace", "ubuntu-zram-config"})
       and not any((r / f).exists() for f in ("swapfile", "swap.img", "var/swap"))
-      and not list(unit.rglob("*.swap"))
-      and (r / "etc/sysctl.d/90-r6s-zram.conf").read_text().strip() == "vm.page-cluster = 0",
-      "only LZ4 zram swap, size and resident limit 50% RAM, priority 5, no read-ahead")
+      and not list(unit.rglob("*.swap")),
+      "only LZ4 zram swap, size and resident limit 50% RAM, priority 5")
 entry = dict(l.strip().split(maxsplit=1) for l in (b / "extlinux/extlinux.conf").read_text().splitlines())
 check([arg for arg in entry["append"].split() if arg.startswith(("root=", "rootfstype=", "rootflags="))]
       == ["root=UUID=" + root_id, "rootfstype=btrfs", "rootflags=subvol=@,compress=lzo"],

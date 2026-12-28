@@ -152,6 +152,8 @@ PAM 改密时会替换 `/etc/shadow`。[systemd 路径单元](config/r6s-shadow.
 
 未接网线的接口不会拖慢启动。上表中的 metric 同时适用于 IPv4 和 IPv6。其他条件相同时，系统优先使用 metric 较小的路由。默认不开启网桥、转发、NAT 或 DHCP 服务端。
 
+镜像预装提供 `nft` 命令的 `nftables` 包。`nftables.service` 默认不开机启动，`/etc/nftables.conf` 为空。新镜像启动后执行 `nft list ruleset` 应无输出。
+
 ```bash
 nmcli device status
 nmcli -f NAME,DEVICE connection show --active
@@ -192,7 +194,7 @@ grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
 
 [systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) 在开机时创建 `/dev/zram0`。[逻辑容量和内存占用上限](config/zram-generator.conf) 均为系统可见内存的一半。8 GB 版本通常显示约 3.9 GiB 的 swap。内存按需分配，不使用磁盘 swap 或写回设备。
 
-压缩算法为 LZ4，swap 优先级为 5，[`vm.page-cluster = 0`](config/90-r6s-zram.conf)。`vm.swappiness` 沿用 Debian 默认值。
+压缩算法为 LZ4，swap 优先级为 5。`sysctl` 沿用 Debian 默认配置，包括 `vm.page-cluster` 和 `vm.swappiness`。
 
 前三条命令分别显示预期容量、实际容量和[内存上限](https://docs.kernel.org/admin-guide/blockdev/zram.html)，单位为 MiB。[生成器 1.2.1](https://github.com/systemd/zram-generator/blob/v1.2.1/src/config.rs) 先将总内存换算成整数 MiB，再除以二。
 

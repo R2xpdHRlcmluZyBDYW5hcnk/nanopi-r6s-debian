@@ -268,6 +268,14 @@ def boot(work, root_args, password, first, network=False):
              b"&& ! systemctl is-active --quiet systemd-networkd && echo NM_''OK")
         until(b"NM_OK")
         print("PASS: NetworkManager and resolved active, networkd inactive")
+        send(b"test \"$(systemctl is-enabled nftables.service)\" = disabled && "
+             b"test \"$(systemctl is-active nftables.service)\" = inactive && "
+             b"rules=$(nft list ruleset) && test -z \"$rules\" && "
+             b"systemctl is-active --quiet systemd-sysctl.service && "
+             b"echo DEFAULTS_''OK $(sysctl -n vm.page-cluster)")
+        until(b"DEFAULTS_OK ")
+        page_cluster = int(until(b"\n").strip())
+        print(f"PASS: nftables disabled and inactive, empty ruleset, systemd-sysctl active, vm.page-cluster={page_cluster}")
         if first:
             stick = hashlib.sha256((work/"stick.img").read_bytes()).hexdigest().encode()
             send(b"grep -Fxq 5000 /sys/bus/usb/devices/*-*/speed && "
@@ -295,7 +303,6 @@ def boot(work, root_args, password, first, network=False):
              b"grep -Eq '^/dev/zram0[[:space:]].*[[:space:]]5$' /proc/swaps && "
              b"test $(cat /sys/block/zram0/disksize) = $size && "
              b"test $(awk '{print $4}' /sys/block/zram0/mm_stat) = $size && "
-             b"test $(cat /proc/sys/vm/page-cluster) = 0 && "
              b"grep -Fxq N /sys/module/zswap/parameters/enabled && "
              b"grep -Fq '[lz4]' /sys/block/zram0/comp_algorithm && "
              b"grep -Fxq none /sys/block/zram0/backing_dev && "

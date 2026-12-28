@@ -152,6 +152,8 @@ All three ports use DHCPv4 (`ipv4.method auto`). With [`ipv6.method auto`](https
 
 Unplugged ports don't delay boot. The metrics above apply to both IPv4 and IPv6. Among otherwise equal routes, the lowest metric wins. Bridging, forwarding, NAT and DHCP servers are off by default.
 
+The image includes the `nftables` package for the `nft` command. `nftables.service` is disabled and `/etc/nftables.conf` is empty. On a fresh boot, `nft list ruleset` prints nothing.
+
 ```bash
 nmcli device status
 nmcli -f NAME,DEVICE connection show --active
@@ -192,7 +194,7 @@ To leave the governor selection to the kernel on subsequent boots, run `systemct
 
 [systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) creates `/dev/zram0` at boot. Its [size and memory limit](config/zram-generator.conf) are each half of usable RAM. An 8 GB board typically shows about 3.9 GiB of swap. Memory is allocated on demand. There is no disk swap or writeback device.
 
-The image uses LZ4, swap priority 5 and [`vm.page-cluster = 0`](config/90-r6s-zram.conf). It leaves `vm.swappiness` at the Debian default.
+The image uses LZ4 and swap priority 5. It keeps Debian's default `sysctl` settings, including `vm.page-cluster` and `vm.swappiness`.
 
 The first three commands print the expected size, device size and [memory limit](https://docs.kernel.org/admin-guide/blockdev/zram.html) in MiB. [Version 1.2.1](https://github.com/systemd/zram-generator/blob/v1.2.1/src/config.rs) rounds total RAM down to whole MiB before dividing by two.
 

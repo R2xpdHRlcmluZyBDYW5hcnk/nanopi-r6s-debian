@@ -8,6 +8,8 @@ r=$w/root
 test -s "$r/etc/debian_version"
 grep -Fxq ID=debian "$r/usr/lib/os-release"
 cd "$w"
+# Compare against the installed Debian packages, without assuming a kernel default.
+systemd-analyze --root="$r" cat-config sysctl.d /etc/sysctl.conf >sysctl.defaults
 rootid=$(cat /proc/sys/kernel/random/uuid)
 bootid=$(cat /proc/sys/kernel/random/uuid)
 printf '%s\n' "$rootid" >root.uuid
@@ -33,8 +35,9 @@ ln -s /etc/machine-id "$r/var/lib/dbus/machine-id"
 ln -s ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 rm -f "$r"/etc/ssh/ssh_host_* "$r/var/lib/systemd/random-seed"
 install -Dm644 "$repo/config/10-r6s-network.conf" "$r/etc/NetworkManager/conf.d/10-r6s-network.conf"
+# Keep nft available without the package's flush command or sample table.
+install -m644 /dev/null "$r/etc/nftables.conf"
 install -Dm644 "$repo/config/zram-generator.conf" "$r/etc/systemd/zram-generator.conf"
-install -Dm644 "$repo/config/90-r6s-zram.conf" "$r/etc/sysctl.d/90-r6s-zram.conf"
 install -Dm644 "$repo/config/70-r6s-net.rules" "$r/etc/udev/rules.d/70-r6s-net.rules"
 install -Dm644 "$repo/config/10-root.conf" "$r/etc/ssh/sshd_config.d/10-root.conf"
 install -Dm644 "$repo/config/r6s-firstboot.service" "$r/etc/systemd/system/r6s-firstboot.service"
@@ -58,7 +61,7 @@ sys enable auditd.service NetworkManager.service systemd-resolved.service system
     r6s-shadow.path r6s-shadow.service \
     serial-getty@ttyS2.service r6s-firstboot.service ssh.service cpupower-performance.service
 # Enabling NetworkManager also enables its wait service. Unplugged ports are normal.
-sys disable NetworkManager-wait-online.service
+sys disable NetworkManager-wait-online.service nftables.service
 
 # Private mounts and no network. Never start target services or apply host sysctls.
 unshare --mount --propagation private --net --pid --fork bash -seu <<'NS'
