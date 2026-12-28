@@ -20,13 +20,13 @@ fetch() {
         --max-time 300 -o "$1" "$2"
     echo "$3  $1" | sha256sum -c -
 }
-rkbin=https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35
+rkbin=https://raw.githubusercontent.com/rockchip-linux/rkbin/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35
 fetch u-boot.tar.gz https://codeload.github.com/u-boot/u-boot/tar.gz/refs/tags/v2026.10 \
     f943a88389c8fd70a6b0d061a88267465e143c7ca6ea2b75837ab20f5b60c739
-fetch ddr.bin "$rkbin/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin" \
-    4986b4711fee4a32f716fcf6e3491291f43193ded98caff7cff3e2f081b506e6
-fetch bl31.elf "$rkbin/rk3588_bl31_v1.48.elf" \
-    ff717807d873ce95e5463ac29e0b5f081f8c5956d57f40376a1a3fe0fb93accf
+fetch ddr.bin "$rkbin/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin" \
+    2853a0da7ab895af43d50615af73eccf0694115dd0202483ee1c93c9071a42c3
+fetch bl31.elf "$rkbin/rk3588_bl31_v1.56.elf" \
+    2864c2fc36333e03e7e3fe6459225d320d310850b4ac7620d1f3601efb7d4a9b
 tar -xzf u-boot.tar.gz
 export ROCKCHIP_TPL="$work/ddr.bin" BL31="$work/bl31.elf" SOURCE_DATE_EPOCH=1791236133
 cd u-boot-2026.10

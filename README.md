@@ -14,7 +14,7 @@ Use Debian 13 on arm64 or amd64 with at least 10 GiB free. Allow access to Debia
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
-  systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
+  systemd util-linux fdisk e2fsprogs btrfs-progs u-boot-tools device-tree-compiler \
   binutils python3 build-essential bison flex bc swig \
   libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
@@ -57,8 +57,7 @@ The output directory must support hard links. The build uses `/var/tmp` and need
 | --- | --- |
 | `SIZE_MIB` | Image size in MiB, from 3072 to 65536. For an 8 GiB image, run `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`. |
 | `KERNEL_FLAVOUR` | `arm64` (default) or `arm64-16k`. Both use Debian's arm64 user space. |
-| `LOADER_DEB` | Optional legacy Armbian 26.8.3 package. [loader.sh](scripts/loader.sh) checks the SHA-256 digests of both the package and the binary. |
-| `LOADER_BIN`, `LOADER_SHA256` | Path and expected SHA-256 of a trusted combined R6S image built below. Supply both together and leave `LOADER_DEB` unset. |
+| `LOADER_BIN`, `LOADER_SHA256` | Path and expected SHA-256 of a trusted combined R6S image built below. Supply both together. |
 
 ### Build U-Boot from source
 
@@ -71,7 +70,7 @@ mkdir -p out
 
 [build-uboot.sh](scripts/build-uboot.sh) verifies the three downloads against pinned SHA-256 digests. It builds U-Boot with [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) and packages two prebuilt firmware files. It checks the board configuration and the embedded FIT, prints the digest and removes the temporary build tree.
 
-To reuse this file, enter the digest printed by your trusted build. Test on a spare microSD card and check the boot source on the serial console. The upstream boot order lists eMMC before microSD.
+To reuse this file, enter the digest printed by your trusted build. [loader.sh](scripts/loader.sh) also checks the U-Boot, DDR and BL31 version strings. Rebuild old cached files after a version change. Test on a spare microSD card and check the boot source on the serial console. The upstream boot order lists eMMC before microSD.
 
 ```bash
 read -r -p 'SHA-256 from build-uboot.sh: ' digest
@@ -88,14 +87,20 @@ The image builder checks the digest and FIT payloads, writes the combined binary
 | Component | Source or firmware used by the default build | Where to check for updates |
 | --- | --- | --- |
 | U-Boot | [v2026.10 source tree](https://github.com/u-boot/u-boot/tree/v2026.10) · [Source archive used by the script](https://codeload.github.com/u-boot/u-boot/tar.gz/refs/tags/v2026.10) | [Upstream tags](https://github.com/u-boot/u-boot/tags). Stable releases omit `-rc`. |
-| DDR initialization firmware (`ROCKCHIP_TPL`) | [v1.20 dated 20250926, download .bin](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin) | See `FlashData` in Rockchip's [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini). |
-| BL31 trusted firmware (`BL31`) | [v1.48, download .elf](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_bl31_v1.48.elf) | See `PATH` under `[BL31_OPTION]` in Rockchip's [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini). |
+| DDR initialization firmware (`ROCKCHIP_TPL`) | [v1.24 dated 2026-06-26, download .bin](https://raw.githubusercontent.com/rockchip-linux/rkbin/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin) | See `FlashData` in Rockchip's [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini). |
+| BL31 trusted firmware (`BL31`) | [v1.56 dated 2026-03-27, download .elf](https://raw.githubusercontent.com/rockchip-linux/rkbin/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35/rk3588_bl31_v1.56.elf) | See `PATH` under `[BL31_OPTION]` in Rockchip's [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini). |
 
 On the R6S, `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` reports only the U-Boot version used for this boot. For DDR and BL31 versions, check the copy of [build-uboot.sh](scripts/build-uboot.sh) used for that build or the serial boot log.
 
-Both firmware files come from a [pinned Armbian rkbin commit](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35). Review the [Rockchip RK3588 release notes](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_EN.md), then look up the filenames from the configuration files above in [Rockchip's firmware directory](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35) or [Armbian's firmware directory](https://github.com/armbian/rkbin/tree/master/rk35).
+Both firmware files come from a [pinned commit of Rockchip’s official rkbin repository](https://github.com/rockchip-linux/rkbin/tree/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35). Review the [RK3588 release notes](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_EN.md) and match the filenames in the configuration files above to [Rockchip’s firmware directory](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35).
 
 When updating any component, pin the selected version or commit in the build script, verify the filenames and SHA-256 digests, and update the corresponding version checks. Rebuild `u-boot-rockchip.bin` as described above and test the R6S on spare media first. Never flash the standalone DDR or BL31 file directly to the boot medium.
+
+## Root filesystem
+
+The default Btrfs root uses subvolume `@` with `compress=lzo`. The separate `/boot` partition uses ext4. The builder uses Debian 13’s [mkfs.btrfs](https://manpages.debian.org/trixie/btrfs-progs/mkfs.btrfs.8.en.html) to populate the subvolume offline and preserve SELinux labels. Both kernel variants use 4 KiB filesystem sectors.
+
+The optional `6.12.122+deb13-arm64-16k` kernel warns that read-write access to Btrfs with 4 KiB sectors and 16 KiB pages is experimental. Use the default 4 KiB kernel to avoid this combination.
 
 ## SELinux
 
@@ -131,7 +136,7 @@ The optional [debug UART](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6
 
 ### Use the rest of the drive
 
-The root partition doesn't grow automatically. With both partitions unmounted, use GParted on another Linux system to move the backup GPT to the end of the drive and expand the second ext4 partition. Keep both partition start offsets and filesystem UUIDs unchanged.
+The root partition doesn't grow automatically. With both partitions unmounted, use GParted on another Linux system to move the backup GPT to the end of the drive and expand the second partition and its Btrfs filesystem. Keep both partition start offsets and filesystem UUIDs unchanged.
 
 ## Ethernet
 
@@ -185,7 +190,7 @@ To leave the governor selection to the kernel on subsequent boots, run `systemct
 
 ## zram
 
-[systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) creates `/dev/zram0` at boot. Its [size and memory limit](config/zram-generator.conf) are each half of usable RAM, following [Armbian's defaults](https://github.com/armbian/build/blob/main/packages/bsp/common/usr/lib/armbian/armbian-zram-config). An 8 GB board typically shows about 3.9 GiB of swap. Memory is allocated on demand. There is no disk swap or writeback device.
+[systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) creates `/dev/zram0` at boot. Its [size and memory limit](config/zram-generator.conf) are each half of usable RAM. An 8 GB board typically shows about 3.9 GiB of swap. Memory is allocated on demand. There is no disk swap or writeback device.
 
 The image uses LZ4, swap priority 5 and [`vm.page-cluster = 0`](config/90-r6s-zram.conf). It leaves `vm.swappiness` at the Debian default.
 
@@ -204,21 +209,22 @@ sysctl vm.page-cluster
 
 [mmdebstrap](scripts/bootstrap.sh) installs Debian `minbase`, the Debian arm64 kernel, Realtek firmware, OpenSSH and command-line tools. The image uses Debian's package and security repositories.
 
-Use the [combined Rockchip image](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`. The separate files from [FriendlyElec's build scripts](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files) have a different layout. For older builds, [Armbian's R6S vendor package](https://apt.armbian.com/pool/main/l/linux-u-boot-nanopi-r6s-vendor/) 26.8.3 used [v2025.10](https://github.com/u-boot/u-boot/tree/e50b1e8715011def8aff1588081a2649a2c6cd47) with Armbian patches.
+Use the [combined Rockchip image](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`. The separate files from [FriendlyElec's build scripts](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files) have a different layout.
 
 | Offset | Contents |
 | ---: | --- |
 | 32 KiB | U-Boot at sector 64 (512-byte sectors) |
 | 16 MiB | 512 MiB ext4 mounted at `/boot` |
-| 528 MiB | ext4 mounted at `/`, with 1 MiB left at the end of the image for the backup GPT |
+| 528 MiB | Btrfs subvolume `@` mounted at `/` with LZO compression, with 1 MiB left at the end of the image for the backup GPT |
 
 U-Boot reads [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html) with [boot.scr](config/boot.cmd.in) as a fallback. Both the post-install and post-removal [hooks](scripts/zz-r6s-boot) follow Debian's `/vmlinuz` symlink, accept `-arm64` and `-arm64-16k` releases and update the matching kernel, initramfs and `/boot/r6s.dtb`. Check `df -h /boot` before upgrading. If the hook fails, fix the error before rebooting. After boot, check `uname -r` and `getconf PAGESIZE` (4096 by default, 16384 for `arm64-16k`).
 
 To identify the devices mounted at `/` and `/boot`, use `findmnt`.
 
 ```bash
-findmnt -no SOURCE /
-findmnt -no SOURCE /boot
+findmnt -no SOURCE,FSTYPE,FSROOT,OPTIONS /
+findmnt -no SOURCE,FSTYPE /boot
+btrfs subvolume show /
 ```
 
 ## Tests

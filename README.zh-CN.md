@@ -14,7 +14,7 @@
 sudo apt-get update
 sudo apt-get install --no-install-recommends \
   git ca-certificates curl mmdebstrap debian-archive-keyring arch-test \
-  systemd util-linux fdisk e2fsprogs u-boot-tools device-tree-compiler \
+  systemd util-linux fdisk e2fsprogs btrfs-progs u-boot-tools device-tree-compiler \
   binutils python3 build-essential bison flex bc swig \
   libssl-dev libgnutls28-dev python3-dev python3-setuptools python3-pyelftools
 ```
@@ -57,8 +57,7 @@ sudo ./build.sh "$PWD/out/r6s-trixie.img"
 | --- | --- |
 | `SIZE_MIB` | 镜像大小，范围为 3072 至 65536 MiB。构建 8 GiB 镜像可执行 `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`。 |
 | `KERNEL_FLAVOUR` | `arm64`（默认）或 `arm64-16k`。两种内核均使用 Debian arm64 用户空间。 |
-| `LOADER_DEB` | 可选，用于复用旧版 Armbian 26.8.3 软件包。[loader.sh](scripts/loader.sh) 会校验软件包和解包后引导文件的 SHA-256。 |
-| `LOADER_BIN`、`LOADER_SHA256` | 下文自行构建的可信 R6S 合并引导文件路径和预期 SHA-256。两者需一起提供，且不能同时设置 `LOADER_DEB`。 |
+| `LOADER_BIN`、`LOADER_SHA256` | 下文自行构建的可信 R6S 合并引导文件路径和预期 SHA-256。两者需一起提供。 |
 
 ### 从源码构建 U-Boot
 
@@ -71,7 +70,7 @@ mkdir -p out
 
 [build-uboot.sh](scripts/build-uboot.sh) 按固定的 SHA-256 校验三份下载文件，使用 [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) 编译 U-Boot，并打包两份预编译固件。脚本检查板级配置和合并文件中的 FIT 镜像，打印校验值后清理临时编译目录。
 
-要复用引导文件，输入可信构建过程打印的校验值。建议先用备用 TF 卡测试，检查串口显示的启动来源。上游默认启动顺序中 eMMC 排在 TF 卡之前。
+要复用引导文件，输入可信构建过程打印的校验值。[loader.sh](scripts/loader.sh) 还会核对 U-Boot、DDR 和 BL31 的版本字符串，版本变化后请重新构建。建议先用备用 TF 卡测试，检查串口显示的启动来源。上游默认启动顺序中 eMMC 排在 TF 卡之前。
 
 ```bash
 read -r -p '请输入 build-uboot.sh 打印的 SHA-256：' digest
@@ -88,14 +87,20 @@ sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
 | 组件 | 默认构建使用的源码或固件 | 去哪里查更新 |
 | --- | --- | --- |
 | U-Boot | [v2026.10 源码树](https://github.com/u-boot/u-boot/tree/v2026.10) · [脚本下载的源码包](https://codeload.github.com/u-boot/u-boot/tar.gz/refs/tags/v2026.10) | [上游版本标签](https://github.com/u-boot/u-boot/tags)，正式版不带 `-rc` |
-| DDR 初始化固件（`ROCKCHIP_TPL`） | [v1.20，20250926 版，下载 .bin](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin) | 查看 Rockchip [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini) 的 `FlashData` |
-| BL31 可信固件（`BL31`） | [v1.48，下载 .elf](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_bl31_v1.48.elf) | 查看 Rockchip [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini) 中 `[BL31_OPTION]` 的 `PATH` |
+| DDR 初始化固件（`ROCKCHIP_TPL`） | [v1.24，2026-06-26 版，下载 .bin](https://raw.githubusercontent.com/rockchip-linux/rkbin/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.24.bin) | 查看 Rockchip [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini) 的 `FlashData` |
+| BL31 可信固件（`BL31`） | [v1.56，2026-03-27 版，下载 .elf](https://raw.githubusercontent.com/rockchip-linux/rkbin/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35/rk3588_bl31_v1.56.elf) | 查看 Rockchip [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini) 中 `[BL31_OPTION]` 的 `PATH` |
 
 在 R6S 上执行 `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` 只会显示本次启动的 U-Boot 版本。DDR 和 BL31 的版本需核对当次构建使用的 [build-uboot.sh](scripts/build-uboot.sh) 或串口启动日志。
 
-两份固件取自 [Armbian rkbin 的固定提交](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35)。查找新版时，先读 [Rockchip RK3588 更新日志](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_CN.md)，再按上表配置中的文件名到 [Rockchip 固件目录](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35) 或 [Armbian 固件目录](https://github.com/armbian/rkbin/tree/master/rk35) 下载。
+两份固件均来自 [Rockchip 官方 rkbin 仓库的固定提交](https://github.com/rockchip-linux/rkbin/tree/3e288fe814e059dd06833495f845cab04ac20a5c/bin/rk35)。检查更新时，先读 [RK3588 更新日志](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_CN.md)，再按上表配置中的文件名到 [Rockchip 固件目录](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35) 核对。
 
 升级任一组件时，在构建脚本中固定选定的版本或提交，核对文件名和 SHA-256，并同步修改相关版本检查。按上节重新构建 `u-boot-rockchip.bin`，先用备用介质验证 R6S 能正常启动。不要把单独的 DDR 或 BL31 文件直接写入启动介质。
+
+## 根文件系统
+
+默认根分区为 Btrfs，使用 `@` 子卷和 `compress=lzo`。独立的 `/boot` 分区保留 ext4。构建脚本使用 Debian 13 的 [mkfs.btrfs](https://manpages.debian.org/trixie/btrfs-progs/mkfs.btrfs.8.en.html) 离线创建子卷并写入文件，保留 SELinux 标签。两种内核均使用 4 KiB 文件系统扇区。
+
+可选的 `6.12.122+deb13-arm64-16k` 内核会提示，使用 16 KiB 内存页读写 4 KiB 扇区的 Btrfs 仍属实验性支持。使用默认的 4 KiB 内核可避开这一组合。
 
 ## SELinux
 
@@ -131,7 +136,7 @@ PAM 改密时会替换 `/etc/shadow`。[systemd 路径单元](config/r6s-shadow.
 
 ### 扩容
 
-根分区不会自动扩容。需要用满整块盘时，在另一台 Linux 设备上卸载两个分区，用 GParted 将备用 GPT 移到磁盘末尾，再扩展第二个 ext4 分区。保留两个分区的起始位置和文件系统 UUID。
+根分区不会自动扩容。需要用满整块盘时，在另一台 Linux 设备上卸载两个分区，用 GParted 将备用 GPT 移到磁盘末尾，再扩展第二个分区和其中的 Btrfs 文件系统。保留两个分区的起始位置和文件系统 UUID。
 
 ## 网口
 
@@ -185,7 +190,7 @@ grep . /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
 
 ## zram
 
-[systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) 在开机时创建 `/dev/zram0`。[逻辑容量和内存占用上限](config/zram-generator.conf) 沿用 [Armbian 的默认比例](https://github.com/armbian/build/blob/main/packages/bsp/common/usr/lib/armbian/armbian-zram-config)，均为系统可见内存的一半。8 GB 版本通常显示约 3.9 GiB 的 swap。内存按需分配，不使用磁盘 swap 或写回设备。
+[systemd-zram-generator](https://manpages.debian.org/trixie/systemd-zram-generator/zram-generator.conf.5.en.html) 在开机时创建 `/dev/zram0`。[逻辑容量和内存占用上限](config/zram-generator.conf) 均为系统可见内存的一半。8 GB 版本通常显示约 3.9 GiB 的 swap。内存按需分配，不使用磁盘 swap 或写回设备。
 
 压缩算法为 LZ4，swap 优先级为 5，[`vm.page-cluster = 0`](config/90-r6s-zram.conf)。`vm.swappiness` 沿用 Debian 默认值。
 
@@ -204,21 +209,22 @@ sysctl vm.page-cluster
 
 [mmdebstrap](scripts/bootstrap.sh) 安装 Debian `minbase`、Debian arm64 内核、Realtek 固件、OpenSSH 和命令行工具。系统使用 Debian 官方软件源和安全更新源。
 
-使用 [Rockchip 合并镜像](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`。[友善派编译脚本](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files)生成的分离文件布局不同。此前使用的 [Armbian R6S vendor 包](https://apt.armbian.com/pool/main/l/linux-u-boot-nanopi-r6s-vendor/) 26.8.3 基于 [v2025.10](https://github.com/u-boot/u-boot/tree/e50b1e8715011def8aff1588081a2649a2c6cd47)，并包含 Armbian 补丁。
+使用 [Rockchip 合并镜像](https://docs.u-boot.org/en/v2026.10/board/rockchip/rockchip.html) `u-boot-rockchip.bin`。[友善派编译脚本](https://wiki.friendlyelec.com/wiki/index.php/NanoPi_R6S#Download_scripts_and_image_files)生成的分离文件布局不同。
 
 | 起始偏移 | 内容 |
 | ---: | --- |
 | 32 KiB | U-Boot，从第 64 个扇区开始，每扇区 512 字节 |
 | 16 MiB | 512 MiB ext4，挂载到 `/boot` |
-| 528 MiB | ext4，挂载到 `/`，镜像末尾留出 1 MiB 存放备用 GPT |
+| 528 MiB | Btrfs 子卷 `@`，挂载到 `/`，启用 LZO 压缩，镜像末尾留出 1 MiB 存放备用 GPT |
 
 U-Boot 默认读取 [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html)，备用启动脚本为 [boot.scr](config/boot.cmd.in)。安装和卸载内核时，[两个钩子](scripts/zz-r6s-boot) 都按 Debian 的 `/vmlinuz` 链接选择内核，支持 `-arm64` 和 `-arm64-16k` 两种后缀，并同步更新配套的内核、初始内存盘和 `/boot/r6s.dtb`。升级前用 `df -h /boot` 检查剩余空间。脚本报错时先修复再重启。启动后运行 `uname -r` 和 `getconf PAGESIZE`，默认页大小应为 4096 字节，`arm64-16k` 内核应为 16384 字节。
 
 用 `findmnt` 查看 `/` 和 `/boot` 分别挂载在哪个设备上。
 
 ```bash
-findmnt -no SOURCE /
-findmnt -no SOURCE /boot
+findmnt -no SOURCE,FSTYPE,FSROOT,OPTIONS /
+findmnt -no SOURCE,FSTYPE /boot
+btrfs subvolume show /
 ```
 
 ## 测试

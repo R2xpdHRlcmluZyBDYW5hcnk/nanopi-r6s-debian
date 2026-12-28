@@ -36,9 +36,10 @@ def extract(image, work):
         dump(entry[key], key)
     require(entry["fdt"] == "/r6s.dtb", "invalid board DTB path")
     dump(entry["fdt"], "board.dtb")
-    result = re.search(r"\broot=UUID=([0-9a-f-]{36})\b", entry["append"])
-    require(result, "missing root UUID")
-    return result.group(1)
+    root_args = [arg for arg in entry["append"].split() if arg.startswith(("root=", "rootfstype=", "rootflags="))]
+    require(len(root_args) == 3 and re.fullmatch(r"root=UUID=[0-9a-f-]{36}", root_args[0])
+            and root_args[1:] == ["rootfstype=btrfs", "rootflags=subvol=@,compress=lzo"], "invalid Btrfs entry")
+    return " ".join(root_args)
 
 
 def ssh_setup(work, password):
@@ -157,7 +158,7 @@ def network_check(send, until):
     print("PASS: both address families switch to lan1 and return to wan after reconnection")
 
 
-def boot(work, uuid, password, first, network=False):
+def boot(work, root_args, password, first, network=False):
     # A 16 KiB kernel may round a 1 MiB RAM increment out of MemTotal.
     # Cross a memory block boundary and still test whole/half MiB rounding.
     entry = (work/"entry").read_text()
@@ -171,7 +172,7 @@ def boot(work, uuid, password, first, network=False):
            "-display", "none", "-monitor", "none", "-no-reboot",
            "-serial", "file:console.log", "-device", "virtio-rng-pci",
            "-kernel", "linux", "-initrd", "initrd",
-           "-append", f"root=UUID={uuid} rootfstype=ext4 rw rootwait console=ttyAMA0,115200n8 {security}",
+           "-append", f"{root_args} rw rootwait console=ttyAMA0,115200n8 {security}",
            "-drive", "file=guest.img,format=raw,if=virtio"]
     for i, backend in enumerate(("null", "null", "stdio")):
         cmd += ["-chardev", f"{backend},id=s{i}", "-device", f"pci-serial,chardev=s{i}"]
@@ -248,6 +249,12 @@ def boot(work, uuid, password, first, network=False):
         until(b"PAGE_SIZE ")
         require(int(until(b"\n").strip()) == expected, "guest page size")
         print(f"PASS: guest page size {expected} bytes")
+        send(b"test \"$(findmnt -nr -M / -o FSTYPE,FSROOT)\" = 'btrfs /@' && "
+             b"findmnt -nr -M / -o OPTIONS | tr ',' '\\n' | grep -Fxq compress=lzo && "
+             b"test \"$(findmnt -nr -M /boot -o FSTYPE)\" = ext4 && "
+             b"btrfs subvolume show / >/dev/null && echo MOUNTS_''OK")
+        until(b"MOUNTS_OK")
+        print("PASS: Btrfs @ root with LZO compression and separate ext4 boot")
         send(b"test \"$(getenforce)\" = Enforcing && grep -qw selinux /sys/kernel/security/lsm && "
              b"! grep -qw apparmor /sys/kernel/security/lsm && "
              b"systemctl is-active --quiet auditd && systemctl is-active --quiet r6s-shadow.path && "
@@ -335,10 +342,10 @@ if __name__ == "__main__":
     require(args.image.is_file(), "expected a local raw image file")
     with tempfile.TemporaryDirectory(prefix="r6s-vm-", dir="/var/tmp") as directory:
         target = Path(directory)
-        fsid = extract(args.image.resolve(), target)
+        root_args = extract(args.image.resolve(), target)
         secret = secrets.token_hex(16).encode()
-        key, size = boot(target, fsid, secret, True, args.network)
-        second_key, second_size = boot(target, fsid, secret, False)
+        key, size = boot(target, root_args, secret, True, args.network)
+        second_key, second_size = boot(target, root_args, secret, False)
         require(second_key == key, "host key changed")
         require(second_size != size, "zram did not resize after guest RAM changed")
         print("PASS: second boot preserves password and SSH host key")

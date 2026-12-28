@@ -2,7 +2,7 @@
 # Called by Debian after linux-update-symlinks and initramfs-tools.
 set -euo pipefail
 umask 022
-root=$(awk '$2 == "/" && $3 == "ext4" { print $1 }' /etc/fstab)
+root=$(awk '$2 == "/" && $3 == "btrfs" { print $1 }' /etc/fstab)
 boot=$(awk '$2 == "/boot" && $3 == "ext4" { print $1 }' /etc/fstab)
 [[ $root =~ ^UUID=[a-f0-9-]{36}$ && $boot =~ ^UUID=[a-f0-9-]{36}$ && $root != "$boot" ]]
 if [[ $0 != /run/r6s-build-boot ]]; then
@@ -61,7 +61,7 @@ label debian
     linux /vmlinuz-$k
     initrd /initrd.img-$k
     fdt /r6s.dtb
-    append root=$root rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M apparmor=0 security=selinux enforcing=1 audit=1 audit_backlog_limit=8192
+    append root=$root rootfstype=btrfs rootflags=subvol=@,compress=lzo rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M apparmor=0 security=selinux enforcing=1 audit=1 audit_backlog_limit=8192
 EOF
 for f in Image initrd r6s.dtb; do mv -Tf "$tmp/$f" "/boot/$f"; done
 mv -Tf "$tmp/extlinux.conf" /boot/extlinux/extlinux.conf

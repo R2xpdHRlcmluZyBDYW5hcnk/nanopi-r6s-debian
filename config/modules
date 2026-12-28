@@ -16,4 +16,5 @@ dw_mmc-pltfm
 dw_mmc-rockchip
 sdhci-of-dwcmshc
 crc32c_generic
+btrfs
 ext4

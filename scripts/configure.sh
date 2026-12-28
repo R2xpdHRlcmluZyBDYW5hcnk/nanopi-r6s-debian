@@ -6,14 +6,14 @@ w=$(realpath -e "$1")
 [[ $w == /var/tmp/r6s-build.???????? && -d $w/root && ! -L $w/root ]]
 r=$w/root
 test -s "$r/etc/debian_version"
-test ! -e "$r/etc/armbian-release"
+grep -Fxq ID=debian "$r/usr/lib/os-release"
 cd "$w"
 rootid=$(cat /proc/sys/kernel/random/uuid)
 bootid=$(cat /proc/sys/kernel/random/uuid)
 printf '%s\n' "$rootid" >root.uuid
 printf '%s\n' "$bootid" >boot.uuid
 cat >"$r/etc/fstab" <<EOF
-UUID=$rootid / ext4 defaults,noatime 0 1
+UUID=$rootid / btrfs subvol=@,compress=lzo,noatime 0 0
 UUID=$bootid /boot ext4 defaults,noatime 0 2
 EOF
 
@@ -50,7 +50,7 @@ done
 install -m644 "$repo/config/modules" "$r/etc/initramfs-tools/modules"
 sed -i 's/^SELINUX=.*/SELINUX=enforcing/' "$r/etc/selinux/config"
 grep -Fxq SELINUXTYPE=default "$r/etc/selinux/config"
-printf 'COMPRESS=gzip\nFSTYPE=ext4\nRESUME=none\n' >"$r/etc/initramfs-tools/conf.d/r6s"
+printf 'COMPRESS=gzip\nFSTYPE=btrfs\nRESUME=none\n' >"$r/etc/initramfs-tools/conf.d/r6s"
 sys() { systemctl --root="$r" --quiet "$@"; }
 sys mask ssh.socket sshd-keygen.service systemd-firstboot.service \
     systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service
@@ -89,7 +89,7 @@ while read -r module; do
 done </etc/initramfs-tools/modules
 update-initramfs -u -k "$k"
 lsinitramfs "/boot/initrd.img-$k" >/run/ramfs.list
-for item in dw_mmc-rockchip.ko sdhci-of-dwcmshc.ko ext4.ko 70-r6s-net.rules; do
+for item in dw_mmc-rockchip.ko sdhci-of-dwcmshc.ko btrfs.ko ext4.ko 70-r6s-net.rules; do
     grep -Fq "/$item" /run/ramfs.list
 done
 /run/r6s-build-boot

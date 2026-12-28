@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build invariants. Run on the staging directory, before ext4 is populated."""
+"""Build invariants. Run on the staging directory before filesystem creation."""
 import configparser
 import itertools
 import os
@@ -108,7 +108,7 @@ for stanza in (r / "var/lib/dpkg/status").read_text().strip().split("\n\n"):
 pkgs = set(records)
 flavour = os.environ.get("KERNEL_FLAVOUR", "arm64")
 page = {"arm64": (4, 1), "arm64-16k": (16, 2)}[flavour]
-tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek device-tree-compiler systemd-sysv
+tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek device-tree-compiler btrfs-progs systemd-sysv
 systemd-resolved systemd-timesyncd systemd-zram-generator udev network-manager iproute2
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
@@ -163,9 +163,11 @@ print("PASS: only Debian base system, requested tools and dependencies")
 
 root_id = (w / "root.uuid").read_text().strip()
 boot_id = (w / "boot.uuid").read_text().strip()
-fstab = [line.split()[:3] for line in (r / "etc/fstab").read_text().splitlines()]
-check(root_id != boot_id and fstab == [[f"UUID={root_id}", "/", "ext4"], [f"UUID={boot_id}", "/boot", "ext4"]],
-      "independent UUIDs and exact mount assignments")
+fstab = [line.split() for line in (r / "etc/fstab").read_text().splitlines()]
+check(root_id != boot_id and fstab == [
+      [f"UUID={root_id}", "/", "btrfs", "subvol=@,compress=lzo,noatime", "0", "0"],
+      [f"UUID={boot_id}", "/boot", "ext4", "defaults,noatime", "0", "2"]],
+      "independent UUIDs, Btrfs @ root with LZO, ext4 boot")
 zram = (r / "etc/systemd/zram-generator.conf").read_text().splitlines()
 check("systemd-zram-generator" in pkgs and zram == [
       "[zram0]", "zram-size = ram / 2", "zram-resident-limit = ram / 2",
@@ -176,6 +178,9 @@ check("systemd-zram-generator" in pkgs and zram == [
       and (r / "etc/sysctl.d/90-r6s-zram.conf").read_text().strip() == "vm.page-cluster = 0",
       "only LZ4 zram swap, size and resident limit 50% RAM, priority 5, no read-ahead")
 entry = dict(l.strip().split(maxsplit=1) for l in (b / "extlinux/extlinux.conf").read_text().splitlines())
+check([arg for arg in entry["append"].split() if arg.startswith(("root=", "rootfstype=", "rootflags="))]
+      == ["root=UUID=" + root_id, "rootfstype=btrfs", "rootflags=subvol=@,compress=lzo"],
+      "kernel mounts the Btrfs root subvolume specified in fstab")
 check({"apparmor=0", "security=selinux", "enforcing=1", "audit=1", "audit_backlog_limit=8192"}
       <= set(entry["append"].split()), "SELinux boot arguments")
 cmd = (b / "boot.cmd").read_bytes()
@@ -188,6 +193,8 @@ k = entry["linux"].removeprefix("/vmlinuz-")
 check(any((r / "usr/lib/modules" / k / "kernel/drivers/block/zram").glob("zram.ko*")),
       "zram module for selected kernel")
 kernel = (b / ("config-" + k)).read_text().splitlines()
+check("CONFIG_BTRFS_FS=m" in kernel and "CONFIG_BTRFS_FS_POSIX_ACL=y" in kernel,
+      "Btrfs module and POSIX ACL support")
 check({"CONFIG_SECURITY_SELINUX=y", "CONFIG_AUDIT=y", "CONFIG_EXT4_FS_SECURITY=y"}
       <= set(kernel), "kernel supports SELinux, audit and ext4 security labels")
 with (b / ("vmlinuz-" + k)).open("rb") as source:

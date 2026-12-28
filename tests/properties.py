@@ -20,6 +20,13 @@ mib = 2**20 // sector
 # so proving the largest permitted length covers every smaller nonempty file.
 loader_end = 64 + ((16 * 2**20 - 32768) + sector - 1) // sector
 require(loader_end == 32768, "maximum combined loader ends at the first partition")
+packer = (repo / "scripts/pack.sh").read_text().splitlines()
+mkfs, = [line.split() for line in packer if line.startswith("mkfs.btrfs ")]
+fs_sector = int(mkfs[mkfs.index("-s") + 1])
+node = int(mkfs[mkfs.index("-n") + 1])
+require((fs_sector, node) == (4096, 16384), "Btrfs sector and node sizes")
+for page in (4096, 16384):
+    require(page % fs_sector == 0 and node % page == 0, "Btrfs sector, page and node alignment")
 for size in range(3072, 65536 + 1):
     n = size * mib
     regions = [(0, 34), (64, loader_end), (32768, 32768 + 1048576),
@@ -27,7 +34,9 @@ for size in range(3072, 65536 + 1):
     require(all(0 <= a < b <= n for a, b in regions)
             and all(b <= c for (_, b), (c, _) in pairwise(regions)),
             f"partition overlap at {size} MiB")
-print("PASS: layout for all 62465 supported sizes")
+    require(all(boundary * sector % node == 0 for boundary in regions[3]),
+            f"Btrfs partition alignment at {size} MiB")
+print("PASS: layout and Btrfs alignment for all 62465 supported sizes")
 
 # For MemTotal in KiB, write k = 2048*q+r. The generator first truncates
 # k to whole MiB, then halves it. Subtract q MiB and exhaust both parities.

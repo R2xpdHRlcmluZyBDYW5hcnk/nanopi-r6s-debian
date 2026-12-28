@@ -8,8 +8,8 @@ if [[ $EUID != 0 || $# != 1 || $1 != *.img ]]; then
     echo "Usage: sudo ./build.sh /path/to/new.img" >&2
     exit 2
 fi
-for t in mmdebstrap mkimage fdtget sfdisk mkfs.ext4 e2fsck python3 curl \
-         dtc fdtput systemctl systemd-analyze chroot dpkg-deb unshare mountpoint; do
+for t in mmdebstrap mkimage fdtget sfdisk mkfs.ext4 e2fsck mkfs.btrfs btrfs python3 curl \
+         dtc fdtput systemctl systemd-analyze chroot unshare mountpoint; do
     command -v "$t" >/dev/null || { echo "Missing $t" >&2; exit 1; }
 done
 out=$(realpath -e -- "$(dirname -- "$1")")/$(basename -- "$1")
@@ -23,10 +23,6 @@ case $KERNEL_FLAVOUR in
     arm64|arm64-16k) ;;
     *) echo 'KERNEL_FLAVOUR must be arm64 or arm64-16k' >&2; exit 2 ;;
 esac
-if [[ -n ${LOADER_DEB:-} ]]; then
-    LOADER_DEB=$(realpath -e -- "$LOADER_DEB")
-    export LOADER_DEB
-fi
 if [[ -n ${LOADER_BIN:-} ]]; then
     LOADER_BIN=$(realpath -e -- "$LOADER_BIN")
     export LOADER_BIN

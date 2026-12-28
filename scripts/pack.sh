@@ -17,9 +17,18 @@ truncate -s 512M boot.fs
 truncate -s "${root_mib}M" root.fs
 mkfs.ext4 -q -F -m0 -L R6SBOOT -U "$(cat boot.uuid)" -O '^orphan_file,^metadata_csum_seed' \
     -E lazy_itable_init=0,lazy_journal_init=0 -d boot boot.fs
-mkfs.ext4 -q -F -m1 -L R6SROOT -U "$(cat root.uuid)" -d root root.fs
+# Create @ and populate it offline, preserving the staged SELinux labels.
+# A 4 KiB sectorsize works with both supported arm64 page sizes.
+mkdir tree
+mv root tree/@
+mkfs.btrfs -q -f -s 4096 -n 16384 -L R6SROOT -U "$(cat root.uuid)" \
+    --rootdir tree --subvol rw:@ --compress lzo root.fs
+e2fsck -fn boot.fs
+btrfs check --readonly --check-data-csum root.fs
+btrfs inspect-internal dump-tree -t root root.fs | grep -E 'root ref key .* name @$' >/dev/null
+test "$(blkid -p -o value -s TYPE boot.fs)" = ext4
+test "$(blkid -p -o value -s TYPE root.fs)" = btrfs
 for part in boot root; do
-    e2fsck -fn "$part.fs"
     test "$(blkid -p -o value -s UUID "$part.fs")" = "$(cat "$part.uuid")"
 done
 truncate -s "${mib}M" "$out"
