@@ -87,7 +87,7 @@ On the R6S, run `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` and comp
 
 ## SELinux
 
-The image uses [Debian's default policy](https://wiki.debian.org/SELinux/Setup) in enforcing mode. Both boot paths disable AppArmor. The builder labels files offline before packing. No custom policy exceptions are installed.
+The image boots in enforcing mode with [Debian's default policy](https://packages.debian.org/trixie/selinux-policy-default), which provides targeted protection. Programs without dedicated rules can inherit a confined domain. Both boot paths disable AppArmor and set the kernel audit backlog limit to 8192 before auditd starts. The builder labels files offline before packing. Kernel hooks restore the full contexts of updated boot files. No custom policy exceptions are installed.
 
 The equivalents of AlmaLinux 10 Server's core policy, utilities, audit service and Python bindings are `selinux-policy-default`, `policycoreutils`, `selinux-utils`, `auditd` and `python3-selinux`. The image also includes `selinux-basics` and `policycoreutils-python-utils` for administration. Check `getenforce`, `sestatus` and `ausearch -m AVC,USER_AVC -ts boot` as root.
 

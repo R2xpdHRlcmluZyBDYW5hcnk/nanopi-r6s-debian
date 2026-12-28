@@ -87,7 +87,7 @@ sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
 
 ## SELinux
 
-镜像使用 [Debian 默认策略](https://wiki.debian.org/SELinux/Setup)，开机进入强制模式。两条启动路径都禁用 AppArmor。打包前离线设置文件标签，未添加自定义放行规则。
+镜像使用 [Debian 默认策略](https://packages.debian.org/trixie/selinux-policy-default)，开机进入强制模式。该策略默认提供 targeted 模式的功能。程序即使没有专用规则，也可能继承受限的进程域。两条启动路径都禁用 AppArmor，并在审计服务启动前将内核审计队列设为 8192。打包前离线设置文件标签，内核钩子更新启动文件时会恢复完整标签。镜像未添加自定义放行规则。
 
 与 AlmaLinux 10 Server 核心策略、管理工具、审计服务和 Python 接口对应的包为 `selinux-policy-default`、`policycoreutils`、`selinux-utils`、`auditd` 和 `python3-selinux`。另装 `selinux-basics` 和 `policycoreutils-python-utils` 便于管理。以 root 身份运行 `getenforce`、`sestatus` 查看状态，运行 `ausearch -m AVC,USER_AVC -ts boot` 查看本次启动后的拒绝记录。
 

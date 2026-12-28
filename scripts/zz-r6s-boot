@@ -36,10 +36,10 @@ label debian
     linux /vmlinuz-$k
     initrd /initrd.img-$k
     fdt /r6s.dtb
-    append root=$root rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M apparmor=0 security=selinux enforcing=1 audit=1
+    append root=$root rootfstype=ext4 rw rootwait console=ttyS2,1500000n8 console=tty1 consoleblank=0 cma=256M apparmor=0 security=selinux enforcing=1 audit=1 audit_backlog_limit=8192
 EOF
 for f in Image initrd r6s.dtb; do mv -Tf "$tmp/$f" "/boot/$f"; done
 mv -Tf "$tmp/extlinux.conf" /boot/extlinux/extlinux.conf
 if [[ $0 != /run/r6s-build-boot ]] && selinuxenabled; then
-    restorecon /boot/{Image,initrd,r6s.dtb,extlinux/extlinux.conf} "$v" "/boot/initrd.img-$k"
+    restorecon -F /boot/{Image,initrd,r6s.dtb,extlinux/extlinux.conf} "$v" "/boot/initrd.img-$k"
 fi

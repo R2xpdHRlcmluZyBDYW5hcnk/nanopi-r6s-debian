@@ -67,7 +67,7 @@ def boot(work, uuid, password, first, network=False):
     version = re.search(r"^\s*linux /vmlinuz-([\w.+-]+)$", entry, re.M)[1]
     expected = 16384 if version.endswith("-arm64-16k") else 4096
     second_ram = "1665" if expected == 16384 else "1537"
-    security = " ".join(re.findall(r"\b(?:apparmor|security|selinux|enforcing|audit)=\S+", entry))
+    security = " ".join(re.findall(r"\b(?:apparmor|security|selinux|enforcing|audit|audit_backlog_limit)=\S+", entry))
     # The third virtual PCI UART matches the target firstboot service's ttyS2.
     cmd = ["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "max",
            "-accel", "tcg,thread=multi", "-smp", "3", "-m", "1536" if first else second_ram, "-nodefaults",
@@ -126,14 +126,17 @@ def boot(work, uuid, password, first, network=False):
         send(b"test \"$(getenforce)\" = Enforcing && grep -qw selinux /sys/kernel/security/lsm && "
              b"! grep -qw apparmor /sys/kernel/security/lsm && "
              b"systemctl is-active --quiet auditd && "
+             b"grep -qw audit_backlog_limit=8192 /proc/cmdline && auditctl -s | grep -Fxq 'lost 0' && "
              b"matchpathcon -V / /boot /etc/shadow /usr/sbin/sshd /etc/ssh/ssh_host_ed25519_key "
              b"&& echo POLICY_''OK")
         until(b"POLICY_OK")
-        print("PASS: SELinux enforcing, AppArmor inactive, auditd active")
+        print("PASS: SELinux enforcing, AppArmor inactive, auditd active with no lost records")
         # Both Debian hook events must follow the selected /vmlinuz.
         send(b"k=$(uname -r); /etc/kernel/postinst.d/zz-r6s-boot && "
              b"/etc/kernel/postrm.d/zz-r6s-boot && "
              b"matchpathcon -V /boot/Image /boot/initrd /boot/r6s.dtb /boot/extlinux/extlinux.conf && "
+             b"(for f in /boot/r6s.dtb /boot/extlinux/extlinux.conf; do "
+             b"test \"$(stat -c %C $f)\" = \"$(matchpathcon -n $f)\" || exit 1; done) && "
              b"grep -Fq \"linux /vmlinuz-$k\" /boot/extlinux/extlinux.conf && "
              b"cmp /boot/r6s.dtb /usr/lib/linux-image-$k/rockchip/rk3588s-nanopi-r6s.dtb && "
              b"echo HOOKS_''OK $k")

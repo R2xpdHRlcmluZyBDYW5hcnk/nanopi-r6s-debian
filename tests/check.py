@@ -82,7 +82,9 @@ check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
       and get("systemctl", "--root", r, "is-enabled", "auditd.service") == "enabled",
       "SELinux default policy enforcing, audit enabled, no AppArmor")
 for name in ("/", "/boot", "/etc/shadow", "/usr/lib/systemd/systemd", "/usr/sbin/sshd",
-             "/usr/local/sbin/r6s-firstboot", "/etc/kernel/postinst.d/zz-r6s-boot"):
+             "/usr/local/sbin/r6s-firstboot", "/etc/kernel/postinst.d/zz-r6s-boot",
+             "/etc/kernel/postrm.d/zz-r6s-boot", "/boot/r6s.dtb", "/boot/extlinux/extlinux.conf",
+             "/boot/boot.scr"):
     expected = get("chroot", r, "/usr/sbin/matchpathcon", "-n", name)
     actual = os.getxattr(r / name.lstrip("/"), "security.selinux").rstrip(b"\0").decode()
     check(actual == expected and ":unlabeled_t:" not in actual, "SELinux label on " + name)
@@ -129,7 +131,7 @@ check("systemd-zram-generator" in pkgs and zram == [
       and (r / "etc/sysctl.d/90-r6s-zram.conf").read_text().strip() == "vm.page-cluster = 0",
       "only LZ4 zram swap, size and resident limit 50% RAM, priority 5, no read-ahead")
 entry = dict(l.strip().split(maxsplit=1) for l in (b / "extlinux/extlinux.conf").read_text().splitlines())
-check({"apparmor=0", "security=selinux", "enforcing=1", "audit=1"}
+check({"apparmor=0", "security=selinux", "enforcing=1", "audit=1", "audit_backlog_limit=8192"}
       <= set(entry["append"].split()), "SELinux boot arguments")
 cmd = (b / "boot.cmd").read_bytes()
 scr = (b / "boot.scr").read_bytes()
