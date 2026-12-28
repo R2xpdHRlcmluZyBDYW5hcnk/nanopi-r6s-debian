@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from uuid import UUID
 import zlib
 
@@ -105,9 +106,9 @@ for stanza in (r / "var/lib/dpkg/status").read_text().strip().split("\n\n"):
     if fields.get("Status") == "install ok installed":
         records[fields["Package"]] = fields
 pkgs = set(records)
-flavour = os.environ.get("KERNEL_FLAVOUR", "arm64-16k")
+flavour = os.environ.get("KERNEL_FLAVOUR", "arm64")
 page = {"arm64": (4, 1), "arm64-16k": (16, 2)}[flavour]
-tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek systemd-sysv
+tools = set("""linux-cpupower initramfs-tools busybox firmware-realtek device-tree-compiler systemd-sysv
 systemd-resolved systemd-timesyncd systemd-zram-generator udev network-manager iproute2
 iputils-ping openssh-server ca-certificates locales less nano kmod e2fsprogs fdisk
 util-linux procps fake-hwclock""".split())
@@ -127,7 +128,7 @@ check({"SELINUX=enforcing", "SELINUXTYPE=default"} <= set(selinux)
 for name in ("/", "/boot", "/etc/shadow", "/usr/lib/systemd/systemd", "/usr/sbin/sshd",
              "/etc/systemd/system/r6s-firstboot.service", "/etc/kernel/postinst.d/zz-r6s-boot",
              "/etc/kernel/postrm.d/zz-r6s-boot", "/boot/r6s.dtb", "/boot/extlinux/extlinux.conf",
-             "/boot/boot.scr", "/etc/NetworkManager/conf.d/10-r6s-network.conf",
+             "/boot/boot.scr", "/usr/share/r6s/usb3.dtbo", "/etc/NetworkManager/conf.d/10-r6s-network.conf",
              *(f"/etc/NetworkManager/system-connections/{p}.nmconnection" for p in ports)):
     expected = get("chroot", r, "/usr/sbin/matchpathcon", "-n", name)
     actual = os.getxattr(r / name.lstrip("/"), "security.selinux").rstrip(b"\0").decode()
@@ -198,10 +199,41 @@ check("CONFIG_ZRAM_BACKEND_LZ4=y" in kernel and "# CONFIG_ZSWAP_DEFAULT_ON is no
       "kernel supports LZ4 zram and leaves zswap off")
 check(entry["default"] == entry["label"] == "debian" and entry["initrd"] == "/initrd.img-"+k
       and entry["fdt"] == "/r6s.dtb" and (b/"Image").resolve() == b/("vmlinuz-"+k)
-      and (b/"initrd").resolve() == b/("initrd.img-"+k)
-      and (b/"r6s.dtb").read_bytes() == (r/("usr/lib/linux-image-"+k)/"rockchip/rk3588s-nanopi-r6s.dtb").read_bytes(),
-      "matching kernel, initramfs and board DTB")
+      and (b/"initrd").resolve() == b/("initrd.img-"+k),
+      "matching kernel and initramfs")
 dt = b / "r6s.dtb"
+stock = r / ("usr/lib/linux-image-" + k) / "rockchip/rk3588s-nanopi-r6s.dtb"
+usb = "/usb@fc000000"
+phy = "/syscon@fd5d0000/usb2phy@0"
+otg = phy + "/otg-port"
+superspeed = "/phy@fed80000"
+drivers = ("USB_DWC3", "USB_XHCI_HCD", "USB_XHCI_PLATFORM", "PHY_ROCKCHIP_USBDP",
+           "PHY_ROCKCHIP_INNO_USB2", "USB_STORAGE", "USB_UAS")
+check(all(any(f"CONFIG_{d}={m}" in kernel for m in ("m", "y")) for d in drivers),
+      "kernel supports R6S USB3 host, PHYs and storage")
+check(get("fdtget", dt, usb, "dr_mode") == "host"
+      and all(get("fdtget", "-d", "okay", dt, n, "status") == "okay" for n in (usb, phy, otg, superspeed)),
+      "R6S USB3 host and both PHYs enabled")
+if get("fdtget", "-d", "okay", stock, usb, "status") == "disabled":
+    # Independently construct the only permitted property changes. Compare
+    # the entire sorted tree so unrelated edits (including PCIe) fail the build.
+    vbus = "/vcc5v0-usb-otg0-regulator"
+    handle = get("fdtget", "-t", "u", dt, vbus, "phandle")
+    check(0 < int(handle) < 0xffffffff and get("fdtget", dt, vbus, "regulator-name") == "vcc5v0_usb_otg0",
+          "USB3 VBUS regulator")
+    with tempfile.TemporaryDirectory(dir=w) as tmp:
+        ref = Path(tmp) / "expected.dtb"
+        ref.write_bytes(stock.read_bytes())
+        for n in (usb, phy, otg, superspeed):
+            get("fdtput", "-t", "s", ref, n, "status", "okay")
+        get("fdtput", "-t", "s", ref, usb, "dr_mode", "host")
+        get("fdtput", "-t", "u", ref, vbus, "phandle", handle)
+        get("fdtput", "-t", "u", ref, otg, "phy-supply", handle)
+        canonical = ["dtc", "-q", "-s", "-I", "dtb", "-O", "dtb"]
+        check(subprocess.check_output([*canonical, dt]) == subprocess.check_output([*canonical, ref]),
+              "only the seven USB3 properties differ from the selected kernel DTB")
+else:
+    check(dt.read_bytes() == stock.read_bytes(), "native USB3 DTB preserved byte for byte")
 check(get("fdtget", dt, "/", "compatible").split()[0] == "friendlyarm,nanopi-r6s"
       and (r / "usr/lib/firmware/rtl_nic/rtl8125b-2.fw").is_file(), "board and firmware")
 for node in ("mmc@fe2c0000", "mmc@fe2e0000", "ethernet@fe1c0000", "pcie@fe180000", "pcie@fe190000"):

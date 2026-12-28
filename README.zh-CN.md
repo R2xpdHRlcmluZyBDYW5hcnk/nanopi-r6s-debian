@@ -49,14 +49,14 @@ sudo ./build.sh "$PWD/out/r6s-trixie.img"
 
 默认生成 4 GiB 的镜像并输出 SHA-256 校验值。脚本不会覆盖已有文件，生成的镜像默认只有 root 可读。构建时自动[从源码编译 U-Boot v2026.10](#从源码构建-u-boot)。
 
-默认使用 **16 KiB 分页**的 [Debian 官方内核](https://packages.debian.org/trixie/linux-image-arm64-16k)。元软件包 `linux-image-arm64-16k` 跟随 Debian 更新，实际文件名为 `/boot/vmlinuz-<版本>-arm64-16k`。如果应用要求 4 KiB 分页，使用 `sudo env KERNEL_FLAVOUR=arm64 ./build.sh "$PWD/out/r6s-4k.img"`。
+默认使用 **4 KiB 分页**的 [Debian 官方内核](https://packages.debian.org/trixie/linux-image-arm64)。元软件包 `linux-image-arm64` 跟随 Debian 更新，实际文件名为 `/boot/vmlinuz-<版本>-arm64`。需要 16 KiB 分页时，运行 `sudo env KERNEL_FLAVOUR=arm64-16k ./build.sh "$PWD/out/r6s-16k.img"`。
 
 输出目录要支持硬链接。脚本使用 `/var/tmp` 作为临时目录，需要能执行程序、创建设备节点、在独立的挂载命名空间中挂载文件系统，以及运行 `chroot`。
 
 | 环境变量 | 用法 |
 | --- | --- |
 | `SIZE_MIB` | 镜像大小，范围为 3072 至 65536 MiB。构建 8 GiB 镜像可执行 `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`。 |
-| `KERNEL_FLAVOUR` | `arm64-16k`（默认）或 `arm64`。两种内核均使用 Debian arm64 用户空间。 |
+| `KERNEL_FLAVOUR` | `arm64`（默认）或 `arm64-16k`。两种内核均使用 Debian arm64 用户空间。 |
 | `LOADER_DEB` | 可选，用于复用旧版 Armbian 26.8.3 软件包。[loader.sh](scripts/loader.sh) 会校验软件包和解包后引导文件的 SHA-256。 |
 | `LOADER_BIN`、`LOADER_SHA256` | 下文自行构建的可信 R6S 合并引导文件路径和预期 SHA-256。两者需一起提供，且不能同时设置 `LOADER_DEB`。 |
 
@@ -157,6 +157,20 @@ ip -6 address show scope global
 resolvectl status
 ```
 
+## USB 3.0
+
+Debian 6.12.122 随内核提供的设备树禁用了下方的 USB 3.0 Type-A 接口。[启动钩子](scripts/zz-r6s-boot) 根据 [Linux 上游提交 0cc356c](https://github.com/torvalds/linux/commit/0cc356ce96d92155d98570f08e1229c509d2263c) 应用 [R6S 设备树补丁](config/r6s-usb3.dtso)，启用 `fc000000` 主控制器、配套的 USB 2.0 和 SuperSpeed 物理层（PHY），并关联 5 V 供电。另一路 `fcd00000` 控制器保持原状。
+
+构建镜像、安装或卸载内核时，钩子仅对符合上述布局且未启用该接口的 Debian 6.12 设备树合入补丁。两条启动路径都读取生成的 `/boot/r6s.dtb`。`/usr/lib` 下的内核包原文件保持不变。内核已原生启用该接口时，钩子直接复制原设备树。
+
+把支持 SuperSpeed 的 U 盘插入下方接口，检查实际加载的设备树和协商速率。前两项应为 `okay`、`host`，设备速率应为 `5000` Mbit/s。USB 2.0 设备的协商速率最高为 `480` Mbit/s。
+
+```bash
+for prop in status dr_mode; do tr '\0' '\n' <"/proc/device-tree/usb@fc000000/$prop"; done
+grep -H . /sys/bus/usb/devices/*-*/speed
+lsblk -o NAME,TRAN,SIZE,MODEL
+```
+
 ## CPU 调频
 
 镜像预装 `linux-cpupower`，默认启用 [cpupower-performance.service](config/cpupower-performance.service)。每次开机时，服务执行一次 `cpupower frequency-set -g performance`。执行成功后，服务状态显示为 `active (exited)`。
@@ -198,7 +212,7 @@ sysctl vm.page-cluster
 | 16 MiB | 512 MiB ext4，挂载到 `/boot` |
 | 528 MiB | ext4，挂载到 `/`，镜像末尾留出 1 MiB 存放备用 GPT |
 
-U-Boot 默认读取 [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html)，备用启动脚本为 [boot.scr](config/boot.cmd.in)。安装和卸载内核时，[两个钩子](scripts/zz-r6s-boot) 都按 Debian 的 `/vmlinuz` 链接选择内核，支持 `-arm64` 和 `-arm64-16k` 两种后缀，并同步更新配套的内核、初始内存盘和 `rk3588s-nanopi-r6s.dtb`。升级前用 `df -h /boot` 检查剩余空间。脚本报错时先修复再重启。启动后运行 `uname -r` 和 `getconf PAGESIZE`，默认页大小应为 16384 字节，普通 `arm64` 内核应为 4096 字节。
+U-Boot 默认读取 [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html)，备用启动脚本为 [boot.scr](config/boot.cmd.in)。安装和卸载内核时，[两个钩子](scripts/zz-r6s-boot) 都按 Debian 的 `/vmlinuz` 链接选择内核，支持 `-arm64` 和 `-arm64-16k` 两种后缀，并同步更新配套的内核、初始内存盘和 `/boot/r6s.dtb`。升级前用 `df -h /boot` 检查剩余空间。脚本报错时先修复再重启。启动后运行 `uname -r` 和 `getconf PAGESIZE`，默认页大小应为 4096 字节，`arm64-16k` 内核应为 16384 字节。
 
 用 `findmnt` 查看 `/` 和 `/boot` 分别挂载在哪个设备上。
 
@@ -214,7 +228,7 @@ findmnt -no SOURCE /boot
 写卡前可以用普通用户运行 [boot_vm.py](tests/boot_vm.py)。QEMU 会用不同的内存大小启动同一份临时镜像两次，测试串口登录、SSH 密码认证、主机密钥是否保留，以及 zram 容量是否随内存变化。
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect
+sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect cpio
 sudo chown "$(id -u):$(id -g)" out/r6s-trixie.img
 chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
@@ -226,7 +240,7 @@ PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img
 ```
 
-QEMU 直接启动内核，测试脚本在虚拟机里给网口命名。U-Boot 启动、物理网口对应关系和有状态 DHCPv6 地址分配还需要在板子上测试。
+QEMU 直接启动内核。网络测试仅在初始内存盘的临时副本中加入虚拟网卡命名规则。测试会验证两个钩子能否重新生成预期的设备树，并通过模拟的 xHCI 控制器读取虚拟 SuperSpeed 存储设备。U-Boot 启动、物理网口对应关系、有状态 DHCPv6 和 USB 3.0 接口供电及速率还需要在板子上测试。
 
 ## 许可证
 

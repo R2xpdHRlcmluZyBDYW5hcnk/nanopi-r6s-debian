@@ -42,6 +42,8 @@ install -Dm644 "$repo/config/r6s-firstboot.service" "$r/etc/systemd/system/r6s-f
 install -m644 "$repo/config/r6s-shadow."{path,service} "$r/etc/systemd/system/"
 install -Dm644 "$repo/config/cpupower-performance.service" "$r/etc/systemd/system/cpupower-performance.service"
 install -Dm644 "$repo/config/ssh-after-setup.conf" "$r/etc/systemd/system/ssh.service.d/10-setup.conf"
+install -d "$r/usr/share/r6s"
+dtc -I dts -O dtb -o "$r/usr/share/r6s/usb3.dtbo" "$repo/config/r6s-usb3.dtso"
 for dir in postinst.d postrm.d; do
     install -Dm755 "$repo/scripts/zz-r6s-boot" "$r/etc/kernel/$dir/zz-r6s-boot"
 done

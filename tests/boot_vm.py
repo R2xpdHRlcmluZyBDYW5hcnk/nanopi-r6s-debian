@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Two-boot test for a trusted local image. SSH forwarding stays inside an isolated network namespace."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,8 @@ def extract(image, work):
     for key in ("linux", "initrd"):
         require(re.fullmatch(r"/[a-zA-Z0-9+._-]+", entry[key]), "invalid boot path")
         dump(entry[key], key)
+    require(entry["fdt"] == "/r6s.dtb", "invalid board DTB path")
+    dump(entry["fdt"], "board.dtb")
     result = re.search(r"\broot=UUID=([0-9a-f-]{36})\b", entry["append"])
     require(result, "missing root UUID")
     return result.group(1)
@@ -172,19 +175,35 @@ def boot(work, uuid, password, first, network=False):
            "-drive", "file=guest.img,format=raw,if=virtio"]
     for i, backend in enumerate(("null", "null", "stdio")):
         cmd += ["-chardev", f"{backend},id=s{i}", "-device", f"pci-serial,chardev=s{i}"]
+    # Exercise the Linux xHCI and storage drivers, independently of the R6S PHY.
+    if first:
+        (work/"stick.img").write_bytes(secrets.token_bytes(1024 * 1024))
+        cmd += ["-device", "qemu-xhci,id=xhci", "-drive", "if=none,id=stick,file=stick.img,format=raw,readonly=on",
+                "-device", "usb-storage,bus=xhci.0,drive=stick"]
     if network:
         require({name for _, name in socket.if_nameindex()} == {"lo"}, "use unshare -Urn for --network")
         sp.run(["ip", "link", "set", "lo", "up"], check=True)
         # SLIRP needs its DHCP gateway for route checks. Isolate it with the
         # network namespace above. The guest only needs the board's NIC names.
-        cmd[cmd.index("-append") + 1] += " systemd.wants=systemd-network-generator.service"
+        names = []
         for n, name in enumerate(("wan", "lan1", "lan2")):
             mac = f"52:54:00:01:01:0{n}"
-            cmd[cmd.index("-append") + 1] += f" ifname={name}:{mac}"
+            names.append(f'SUBSYSTEM=="net", ACTION=="add", ATTR{{address}}=="{mac}", NAME:="{name}"\n')
             forward = ",hostfwd=tcp:127.0.0.1:2222-:22" if n == 0 else ""
             cmd += ["-netdev", f"user,id=n{n},ipv4=on,net=10.77.{n}.0/24,ipv6=on,ipv6-net=fd42:{n+1}::/64{forward}",
                     "-object", f"filter-dump,id=cap{n},netdev=n{n},file={name}.pcap",
                     "-device", f"virtio-net-pci,netdev=n{n},romfile=,mac={mac}"]
+        # The physical udev paths cannot match virtio. Append a four-byte
+        # aligned cpio archive to the first boot's private initramfs only.
+        rules = Path("usr/lib/udev/rules.d/70-virtio-names.rules")
+        (work/rules.parent).mkdir(parents=True)
+        (work/rules).write_text("".join(names))
+        extra = sp.check_output(["cpio", "--quiet", "-o", "-H", "newc", "--owner=0:0"],
+                                cwd=work, input=f"{rules}\n".encode())
+        sp.run(["cp", "initrd", "net-initrd"], cwd=work, check=True)
+        with (work/"net-initrd").open("ab") as initrd:
+            initrd.write(bytes(-initrd.tell() % 4) + extra)
+        cmd[cmd.index("-initrd") + 1] = "net-initrd"
     else:
         cmd += ["-nic", "none"]
     vm = sp.Popen(cmd, cwd=work, stdin=sp.PIPE, stdout=sp.PIPE)
@@ -242,14 +261,24 @@ def boot(work, uuid, password, first, network=False):
              b"&& ! systemctl is-active --quiet systemd-networkd && echo NM_''OK")
         until(b"NM_OK")
         print("PASS: NetworkManager and resolved active, networkd inactive")
-        # Both Debian hook events must follow the selected /vmlinuz.
-        send(b"k=$(uname -r); /etc/kernel/postinst.d/zz-r6s-boot && "
-             b"/etc/kernel/postrm.d/zz-r6s-boot && "
+        if first:
+            stick = hashlib.sha256((work/"stick.img").read_bytes()).hexdigest().encode()
+            send(b"grep -Fxq 5000 /sys/bus/usb/devices/*-*/speed && "
+                 b"sha256sum /dev/sda | grep -q ^" + stick + b" && echo USB_''OK")
+            until(b"USB_OK")
+            print("PASS: virtual SuperSpeed storage enumerated at 5000 Mbit/s and read back correctly")
+        # Both events must regenerate the validated DTB from the selected kernel.
+        digest = hashlib.sha256((work/"board.dtb").read_bytes()).hexdigest().encode()
+        send(b"k=$(uname -r); for hook in postinst postrm; do "
+             b"rm -f /boot/r6s.dtb && /etc/kernel/$hook.d/zz-r6s-boot && "
+             b"sha256sum /boot/r6s.dtb | grep -q ^" + digest + b" || break; echo DTB_''OK $hook; done")
+        until(b"DTB_OK postinst")
+        until(b"DTB_OK postrm")
+        send(b"test \"$(fdtget /boot/r6s.dtb /usb@fc000000 dr_mode)\" = host && "
              b"matchpathcon -V /boot/Image /boot/initrd /boot/r6s.dtb /boot/extlinux/extlinux.conf && "
              b"(for f in /boot/r6s.dtb /boot/extlinux/extlinux.conf; do "
              b"test \"$(stat -c %C $f)\" = \"$(matchpathcon -n $f)\" || exit 1; done) && "
              b"grep -Fq \"linux /vmlinuz-$k\" /boot/extlinux/extlinux.conf && "
-             b"cmp /boot/r6s.dtb /usr/lib/linux-image-$k/rockchip/rk3588s-nanopi-r6s.dtb && "
              b"echo HOOKS_''OK $k")
         until(b"HOOKS_OK ")
         require(until(b"\n").strip() == version.encode(), "running kernel and boot hooks")

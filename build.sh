@@ -9,7 +9,7 @@ if [[ $EUID != 0 || $# != 1 || $1 != *.img ]]; then
     exit 2
 fi
 for t in mmdebstrap mkimage fdtget sfdisk mkfs.ext4 e2fsck python3 curl \
-         systemctl systemd-analyze chroot dpkg-deb unshare mountpoint; do
+         dtc fdtput systemctl systemd-analyze chroot dpkg-deb unshare mountpoint; do
     command -v "$t" >/dev/null || { echo "Missing $t" >&2; exit 1; }
 done
 out=$(realpath -e -- "$(dirname -- "$1")")/$(basename -- "$1")
@@ -18,7 +18,7 @@ size=${SIZE_MIB:-4096}
 if ! [[ $size =~ ^[1-9][0-9]{3,4}$ ]] || (( size < 3072 || size > 65536 )); then
     echo 'SIZE_MIB must be an integer from 3072 to 65536' >&2; exit 2;
 fi
-export KERNEL_FLAVOUR=${KERNEL_FLAVOUR:-arm64-16k}
+export KERNEL_FLAVOUR=${KERNEL_FLAVOUR:-arm64}
 case $KERNEL_FLAVOUR in
     arm64|arm64-16k) ;;
     *) echo 'KERNEL_FLAVOUR must be arm64 or arm64-16k' >&2; exit 2 ;;

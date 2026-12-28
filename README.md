@@ -49,14 +49,14 @@ sudo ./build.sh "$PWD/out/r6s-trixie.img"
 
 By default, `build.sh` creates a 4 GiB image readable only by root and prints its SHA-256 digest. It won’t overwrite an existing file. It automatically [builds U-Boot v2026.10 from source](#build-u-boot-from-source).
 
-The default [Debian kernel](https://packages.debian.org/trixie/linux-image-arm64-16k) uses **16 KiB pages**. The `linux-image-arm64-16k` metapackage tracks Debian updates, so the version in `/boot/vmlinuz-<version>-arm64-16k` changes over time. For applications that require 4 KiB pages, use `sudo env KERNEL_FLAVOUR=arm64 ./build.sh "$PWD/out/r6s-4k.img"`.
+The default [Debian kernel](https://packages.debian.org/trixie/linux-image-arm64) uses **4 KiB pages**. The `linux-image-arm64` metapackage tracks Debian updates to `/boot/vmlinuz-<version>-arm64`. To build a 16 KiB image, run `sudo env KERNEL_FLAVOUR=arm64-16k ./build.sh "$PWD/out/r6s-16k.img"`.
 
 The output directory must support hard links. The build uses `/var/tmp` and needs permission to run binaries, create device nodes, mount filesystems in a private namespace and run `chroot`.
 
 | Variable | Usage |
 | --- | --- |
 | `SIZE_MIB` | Image size in MiB, from 3072 to 65536. For an 8 GiB image, run `sudo env SIZE_MIB=8192 ./build.sh "$PWD/out/r6s-8g.img"`. |
-| `KERNEL_FLAVOUR` | `arm64-16k` (default) or `arm64`. Both use Debian's arm64 user space. |
+| `KERNEL_FLAVOUR` | `arm64` (default) or `arm64-16k`. Both use Debian's arm64 user space. |
 | `LOADER_DEB` | Optional legacy Armbian 26.8.3 package. [loader.sh](scripts/loader.sh) checks the SHA-256 digests of both the package and the binary. |
 | `LOADER_BIN`, `LOADER_SHA256` | Path and expected SHA-256 of a trusted combined R6S image built below. Supply both together and leave `LOADER_DEB` unset. |
 
@@ -157,6 +157,20 @@ ip -6 address show scope global
 resolvectl status
 ```
 
+## USB 3.0
+
+Debian's 6.12.122 device tree leaves the lower USB 3.0 Type-A port disabled. The [boot hooks](scripts/zz-r6s-boot) apply a [board overlay](config/r6s-usb3.dtso) based on [Linux commit 0cc356c](https://github.com/torvalds/linux/commit/0cc356ce96d92155d98570f08e1229c509d2263c). It enables the host at `fc000000`, its USB 2.0 and SuperSpeed PHYs and the 5 V supply. The second controller at `fcd00000` is left unchanged.
+
+The hooks merge the overlay into `/boot/r6s.dtb` at build time and after kernel changes, only for the disabled Debian 6.12 layout. They preserve the packaged DTB under `/usr/lib`. If the kernel already enables the port, the hooks copy its DTB unchanged. Both boot paths load the same file.
+
+Plug a SuperSpeed drive into the lower port and check the live device tree and negotiated speed. Expect `okay`, `host` and a device speed of `5000` Mbit/s. A USB 2.0 drive can only negotiate up to `480`.
+
+```bash
+for prop in status dr_mode; do tr '\0' '\n' <"/proc/device-tree/usb@fc000000/$prop"; done
+grep -H . /sys/bus/usb/devices/*-*/speed
+lsblk -o NAME,TRAN,SIZE,MODEL
+```
+
 ## CPU frequency
 
 The image includes `linux-cpupower` and enables [cpupower-performance.service](config/cpupower-performance.service). At boot, the service runs `cpupower frequency-set -g performance` once. A successful run shows up as `active (exited)`.
@@ -198,7 +212,7 @@ Use the [combined Rockchip image](https://docs.u-boot.org/en/v2026.10/board/rock
 | 16 MiB | 512 MiB ext4 mounted at `/boot` |
 | 528 MiB | ext4 mounted at `/`, with 1 MiB left at the end of the image for the backup GPT |
 
-U-Boot reads [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html) with [boot.scr](config/boot.cmd.in) as a fallback. Both the post-install and post-removal [hooks](scripts/zz-r6s-boot) follow Debian's `/vmlinuz` symlink, accept `-arm64` and `-arm64-16k` releases and update the matching kernel, initramfs and `rk3588s-nanopi-r6s.dtb`. Check `df -h /boot` before upgrading. If the hook fails, fix the error before rebooting. After boot, check `uname -r` and `getconf PAGESIZE` (16384 by default, 4096 for `arm64`).
+U-Boot reads [extlinux.conf](https://docs.u-boot.org/en/v2025.10/develop/bootstd/extlinux.html) with [boot.scr](config/boot.cmd.in) as a fallback. Both the post-install and post-removal [hooks](scripts/zz-r6s-boot) follow Debian's `/vmlinuz` symlink, accept `-arm64` and `-arm64-16k` releases and update the matching kernel, initramfs and `/boot/r6s.dtb`. Check `df -h /boot` before upgrading. If the hook fails, fix the error before rebooting. After boot, check `uname -r` and `getconf PAGESIZE` (4096 by default, 16384 for `arm64-16k`).
 
 To identify the devices mounted at `/` and `/boot`, use `findmnt`.
 
@@ -214,7 +228,7 @@ The build checks the [root filesystem](tests/check.py), [host key generation and
 To try the image before flashing it, run [boot_vm.py](tests/boot_vm.py) as a regular user. QEMU boots a temporary copy twice with different amounts of RAM. The test checks serial login, SSH password authentication, host key persistence and zram sizing.
 
 ```bash
-sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect
+sudo apt-get install --no-install-recommends qemu-system-arm openssh-client iproute2 python3-pexpect cpio
 sudo chown "$(id -u):$(id -g)" out/r6s-trixie.img
 chmod 600 out/r6s-trixie.img
 PATH="/usr/sbin:$PATH" python3 tests/boot_vm.py out/r6s-trixie.img
@@ -226,7 +240,7 @@ For an SSH-first test, use a fresh network namespace. The test forwards port 222
 PATH="/usr/sbin:$PATH" unshare -Urn python3 tests/boot_vm.py --network out/r6s-trixie.img
 ```
 
-QEMU boots the kernel directly. The test renames the virtual interfaces inside the guest. Check U-Boot, the physical port mapping and stateful DHCPv6 on the board.
+QEMU boots the kernel directly. The network test adds virtual NIC naming rules to a temporary copy of the initramfs. The test checks that both hooks regenerate the expected DTB and reads a virtual SuperSpeed drive through an emulated xHCI controller. Check U-Boot, physical Ethernet mapping, stateful DHCPv6 and USB 3.0 power and speed on the board.
 
 ## License
 

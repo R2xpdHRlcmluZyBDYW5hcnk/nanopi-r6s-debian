@@ -1,0 +1,26 @@
+// NanoPi R6S, Debian 6.12. Linux commit 0cc356ce96d9, adapted for a DTB
+// without symbols. Give the existing, unreferenced VBUS regulator a phandle.
+/dts-v1/;
+/plugin/;
+
+&{/} {
+    vcc5v0_usb_otg0: vcc5v0-usb-otg0-regulator {};
+};
+
+&{/syscon@fd5d0000/usb2phy@0} {
+    status = "okay";
+};
+
+&{/syscon@fd5d0000/usb2phy@0/otg-port} {
+    phy-supply = <&vcc5v0_usb_otg0>;
+    status = "okay";
+};
+
+&{/phy@fed80000} {
+    status = "okay";
+};
+
+&{/usb@fc000000} {
+    dr_mode = "host";
+    status = "okay";
+};
