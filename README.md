@@ -69,7 +69,7 @@ mkdir -p out
 ./scripts/build-uboot.sh "$PWD/out/u-boot-rockchip.bin"
 ```
 
-[build-uboot.sh](scripts/build-uboot.sh) verifies the three downloads against pinned SHA-256 digests. It builds [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) with two [prebuilt Rockchip firmware files](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35), the DDR initializer (`ROCKCHIP_TPL`, v1.20 dated 20250926) and trusted firmware (`BL31`, v1.48). It checks the board configuration and the embedded FIT, prints the digest and removes the temporary build tree.
+[build-uboot.sh](scripts/build-uboot.sh) verifies the three downloads against pinned SHA-256 digests. It builds U-Boot with [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) and packages two prebuilt firmware files. It checks the board configuration and the embedded FIT, prints the digest and removes the temporary build tree.
 
 To reuse this file, enter the digest printed by your trusted build. Test on a spare microSD card and check the boot source on the serial console. The upstream boot order lists eMMC before microSD.
 
@@ -83,7 +83,19 @@ The image builder checks the digest and FIT payloads, writes the combined binary
 
 ### Check versions and updates
 
-On the R6S, run `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` and compare the result with [upstream releases](https://github.com/u-boot/u-boot/releases). Debian APT updates the kernel and packaged firmware such as `firmware-realtek`. Updating `u-boot-tools` leaves U-Boot, DDR initialization and BL31 on the boot medium unchanged. To adopt a newer release, review the source and firmware pins, rebuild and verify before flashing.
+**U-Boot, DDR initialization firmware and BL31 require separate updates.** Debian APT updates the kernel and packaged firmware such as `firmware-realtek`. Upgrading `u-boot-tools` only updates the utilities. It leaves the bootloader on eMMC or microSD unchanged.
+
+| Component | Source or firmware used by the default build | Where to check for updates |
+| --- | --- | --- |
+| U-Boot | [v2026.10 source tree](https://github.com/u-boot/u-boot/tree/v2026.10) · [Source archive used by the script](https://codeload.github.com/u-boot/u-boot/tar.gz/refs/tags/v2026.10) | [Upstream tags](https://github.com/u-boot/u-boot/tags). Stable releases omit `-rc`. |
+| DDR initialization firmware (`ROCKCHIP_TPL`) | [v1.20 dated 20250926, download .bin](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin) | See `FlashData` in Rockchip's [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini). |
+| BL31 trusted firmware (`BL31`) | [v1.48, download .elf](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_bl31_v1.48.elf) | See `PATH` under `[BL31_OPTION]` in Rockchip's [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini). |
+
+On the R6S, `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` reports only the U-Boot version used for this boot. For DDR and BL31 versions, check the copy of [build-uboot.sh](scripts/build-uboot.sh) used for that build or the serial boot log.
+
+Both firmware files come from a [pinned Armbian rkbin commit](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35). Review the [Rockchip RK3588 release notes](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_EN.md), then look up the filenames from the configuration files above in [Rockchip's firmware directory](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35) or [Armbian's firmware directory](https://github.com/armbian/rkbin/tree/master/rk35).
+
+When updating any component, pin the selected version or commit in the build script, verify the filenames and SHA-256 digests, and update the corresponding version checks. Rebuild `u-boot-rockchip.bin` as described above and test the R6S on spare media first. Never flash the standalone DDR or BL31 file directly to the boot medium.
 
 ## SELinux
 

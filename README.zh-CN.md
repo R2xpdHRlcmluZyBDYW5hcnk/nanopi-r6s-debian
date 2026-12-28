@@ -69,7 +69,7 @@ mkdir -p out
 ./scripts/build-uboot.sh "$PWD/out/u-boot-rockchip.bin"
 ```
 
-[build-uboot.sh](scripts/build-uboot.sh) 按固定的 SHA-256 校验三份下载文件。脚本使用 [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) 编译 U-Boot，并取用两份 [Rockchip 预编译固件](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35)，即 DDR 初始化程序（`ROCKCHIP_TPL`，v1.20，20250926 版）和可信固件（`BL31`，v1.48）。脚本检查板级配置和合并文件中的 FIT 镜像，打印校验值后清理临时编译目录。
+[build-uboot.sh](scripts/build-uboot.sh) 按固定的 SHA-256 校验三份下载文件，使用 [nanopi-r6s-rk3588s_defconfig](https://github.com/u-boot/u-boot/blob/v2026.10/configs/nanopi-r6s-rk3588s_defconfig) 编译 U-Boot，并打包两份预编译固件。脚本检查板级配置和合并文件中的 FIT 镜像，打印校验值后清理临时编译目录。
 
 要复用引导文件，输入可信构建过程打印的校验值。建议先用备用 TF 卡测试，检查串口显示的启动来源。上游默认启动顺序中 eMMC 排在 TF 卡之前。
 
@@ -83,7 +83,19 @@ sudo env LOADER_BIN="$PWD/out/u-boot-rockchip.bin" LOADER_SHA256="$digest" \
 
 ### 检查版本与更新
 
-在 R6S 上执行 `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version`，将结果与[上游发布页](https://github.com/u-boot/u-boot/releases)对照。Debian APT 会更新内核和 `firmware-realtek` 等打包固件。更新 `u-boot-tools` 只更新工具，启动介质上的 U-Boot、DDR 初始化程序和 BL31 仍保持原版本。升级引导程序时，先核对源码和固件版本，重新构建、验证后再写入。
+**U-Boot、DDR 初始化固件和 BL31 需要单独更新。** Debian APT 会更新内核和 `firmware-realtek` 等打包固件。升级 `u-boot-tools` 只更新工具，不会改写 eMMC 或 TF 卡上的引导程序。
+
+| 组件 | 默认构建使用的源码或固件 | 去哪里查更新 |
+| --- | --- | --- |
+| U-Boot | [v2026.10 源码树](https://github.com/u-boot/u-boot/tree/v2026.10) · [脚本下载的源码包](https://codeload.github.com/u-boot/u-boot/tar.gz/refs/tags/v2026.10) | [上游版本标签](https://github.com/u-boot/u-boot/tags)，正式版不带 `-rc` |
+| DDR 初始化固件（`ROCKCHIP_TPL`） | [v1.20，20250926 版，下载 .bin](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_ddr_lp4_2112MHz_lp5_2400MHz_v1.20_20250926.bin) | 查看 Rockchip [RK3588MINIALL.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKBOOT/RK3588MINIALL.ini) 的 `FlashData` |
+| BL31 可信固件（`BL31`） | [v1.48，下载 .elf](https://raw.githubusercontent.com/armbian/rkbin/4c487a6693403c13d852281edd6a4b883185bebc/rk35/rk3588_bl31_v1.48.elf) | 查看 Rockchip [RK3588TRUST.ini](https://github.com/rockchip-linux/rkbin/blob/master/RKTRUST/RK3588TRUST.ini) 中 `[BL31_OPTION]` 的 `PATH` |
+
+在 R6S 上执行 `tr '\0' '\n' </proc/device-tree/chosen/u-boot,version` 只会显示本次启动的 U-Boot 版本。DDR 和 BL31 的版本需核对当次构建使用的 [build-uboot.sh](scripts/build-uboot.sh) 或串口启动日志。
+
+两份固件取自 [Armbian rkbin 的固定提交](https://github.com/armbian/rkbin/tree/4c487a6693403c13d852281edd6a4b883185bebc/rk35)。查找新版时，先读 [Rockchip RK3588 更新日志](https://github.com/rockchip-linux/rkbin/blob/master/doc/release/RK3588_CN.md)，再按上表配置中的文件名到 [Rockchip 固件目录](https://github.com/rockchip-linux/rkbin/tree/master/bin/rk35) 或 [Armbian 固件目录](https://github.com/armbian/rkbin/tree/master/rk35) 下载。
+
+升级任一组件时，在构建脚本中固定选定的版本或提交，核对文件名和 SHA-256，并同步修改相关版本检查。按上节重新构建 `u-boot-rockchip.bin`，先用备用介质验证 R6S 能正常启动。不要把单独的 DDR 或 BL31 文件直接写入启动介质。
 
 ## SELinux
 
