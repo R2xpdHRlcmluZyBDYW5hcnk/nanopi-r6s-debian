@@ -35,6 +35,8 @@ ln -s /etc/machine-id "$r/var/lib/dbus/machine-id"
 ln -s ../run/systemd/resolve/stub-resolv.conf "$r/etc/resolv.conf"
 rm -f "$r"/etc/ssh/ssh_host_* "$r/var/lib/systemd/random-seed"
 install -Dm644 "$repo/config/10-r6s-network.conf" "$r/etc/NetworkManager/conf.d/10-r6s-network.conf"
+install -Dm644 "$repo/config/no-apparmor.pref" "$r/etc/apt/preferences.d/no-apparmor.pref"
+install -Dm644 "$repo/config/90r6s-apparmor" "$r/etc/apt/apt.conf.d/90r6s-apparmor"
 # Keep nft available without the package's flush command or sample table.
 install -m644 /dev/null "$r/etc/nftables.conf"
 install -Dm644 "$repo/config/zram-generator.conf" "$r/etc/systemd/zram-generator.conf"

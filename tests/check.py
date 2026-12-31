@@ -168,6 +168,34 @@ if pkgs != wanted:
     raise SystemExit(f"Unexpected installed packages: {sorted(pkgs - wanted)}")
 print("PASS: only Debian base system, requested tools and dependencies")
 
+# Exercise the target's APT with a local, synthetic kernel upgrade. A pin
+# alone can hold the metapackage back. Keep unrelated recommendations working.
+with tempfile.TemporaryDirectory(dir=r / "run") as tmp:
+    fixture = Path(tmp)
+    path = "/run/" + fixture.name
+    meta = "linux-image-" + flavour
+    old, new = ("linux-image-" + version + "-" + flavour for version in ("1", "2"))
+
+    def package(name, version, fields=""):
+        return f"Package: {name}\nArchitecture: arm64\nVersion: {version}\n{fields}\n"
+
+    installed = "Status: install ok installed\n"
+    (fixture / "status").write_text(package(meta, 1, installed + f"Depends: {old}\n")
+                                    + package(old, 1, installed + "Recommends: apparmor\n"))
+    (fixture / "sources.list").write_text("deb file:/upgrade trixie main\n")
+    (fixture / "lists").mkdir()
+    index = fixture / "lists/_upgrade_dists_trixie_main_binary-arm64_Packages"
+    available = {meta: f"Depends: {new}\n", new: "Recommends: apparmor, test-recommendation\n",
+                 "apparmor": "", "test-recommendation": ""}
+    index.write_text("".join(package(name, 2, fields + f"Filename: {name}.deb\nSize: 1\n")
+                             for name, fields in available.items()))
+    plan = get("chroot", r, "apt", "-s", "-o", f"Dir::State={path}", "-o", f"Dir::State::status={path}/status",
+               "-o", f"Dir::Etc::sourcelist={path}/sources.list", "-o", "Dir::Etc::sourceparts=-",
+               "-o", "Dir::Cache::pkgcache=", "-o", "Dir::Cache::srcpkgcache=", "upgrade")
+    check(set(re.findall(r"^Inst (\S+)", plan, re.M)) == {meta, new, "test-recommendation"}
+          and not re.search(r"^Remv ", plan, re.M),
+          "apt upgrade installs the new kernel and unrelated recommendations without AppArmor")
+
 root_id = (w / "root.uuid").read_text().strip()
 boot_id = (w / "boot.uuid").read_text().strip()
 fstab = [line.split() for line in (r / "etc/fstab").read_text().splitlines()]

@@ -1,0 +1,2 @@
+// Trixie's legacy solver can hold the kernel back when its recommendation is pinned out.
+Binary::apt::APT::Solver "3.0";

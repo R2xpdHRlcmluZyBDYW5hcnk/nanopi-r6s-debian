@@ -106,6 +106,8 @@ The optional `6.12.122+deb13-arm64-16k` kernel warns that read-write access to B
 
 The image boots in enforcing mode with [Debian's default policy](https://packages.debian.org/trixie/selinux-policy-default), which provides targeted protection. Programs without dedicated rules can inherit a confined domain. Both boot paths disable AppArmor and set the kernel audit backlog limit to 8192 before auditd starts. The builder labels files offline before packing. Kernel hooks restore the full contexts of updated boot files. No custom policy exceptions are installed.
 
+The image omits `apparmor`. Debian's kernel recommends this package, so an [APT preference](config/no-apparmor.pref) excludes it from repository upgrades. This also leaves `apt install apparmor` without a default candidate. The [APT configuration](config/90r6s-apparmor) selects solver 3.0 for the `apt` command so `apt upgrade` can install new kernel packages despite the exclusion. Other recommendations remain enabled, and `libapparmor1` is unaffected.
+
 The equivalents of AlmaLinux 10 Server's core policy, utilities, audit service and Python bindings are `selinux-policy-default`, `policycoreutils`, `selinux-utils`, `auditd` and `python3-selinux`. The image also includes `selinux-basics` and `policycoreutils-python-utils` for administration. Check `getenforce`, `sestatus` and `ausearch -m AVC,USER_AVC -ts boot` as root.
 
 ## Flash and boot
